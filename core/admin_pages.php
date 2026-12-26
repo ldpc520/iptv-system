@@ -179,6 +179,20 @@ if ($page === 'settings') {
     foreach ($presets as $label => $ua) echo '<button class="btn btn-sm preset-ua" type="button" data-ua="' . h($ua) . '">' . h($label) . '</button>';
     echo '<button class="btn btn-sm preset-ua" type="button" data-ua="">清空</button></div>';
     echo '<p class="muted">m3u 订阅会带 #EXTVLCOPT:http-user-agent，txt 订阅首行带 #UA= 注释。频道单独填了 UA 时以频道为准。</p>';
+    echo '<div class="palette-field"><span class="palette-title">主题配色（素雅双色，点选即时预览，保存后全站生效）</span><div class="palette-grid" id="paletteGrid">';
+    $curPalette = theme_palette_key();
+    foreach (theme_palettes() as $key => $p) {
+        echo '<label class="palette-choice" data-vars="' . h(json_encode([
+            '--accent' => $p[2], '--aux' => $p[3], '--accent-text' => $p[4], '--accent-dark' => $p[5],
+            '--bg' => $p[6], '--sidebar' => $p[7], '--sidebar-deep' => $p[8], '--line' => $p[9],
+            '--soft' => $p[10], '--on-accent' => $p[11],
+        ])) . '">';
+        echo '<input type="radio" name="theme_palette" value="' . $key . '"' . ($curPalette === $key ? ' checked' : '') . '>';
+        echo '<span class="palette-swatches"><i style="background:' . $p[2] . '"></i><i style="background:' . $p[3] . '"></i></span>';
+        echo '<span class="palette-name">' . $p[0] . ' + ' . $p[1] . ($key === 'turquoise' ? '（默认）' : '') . '</span>';
+        echo '<small>' . $p[2] . ' / ' . $p[3] . '</small></label>';
+    }
+    echo '</div></div>';
     echo '<button class="btn btn-primary morph" type="submit">保存设置</button></form></section>';
 }
 
@@ -354,7 +368,7 @@ if ($page === 'upgrade') {
             . '<button class="btn" type="submit" name="a" value="upgrade_upload">上传并升级</button></form>';
         echo '<h3>从服务器本地文件升级</h3><p class="muted">浏览器上传被防火墙拦截时用：先用宝塔文件管理把新版 zip 传到站点根目录或 data/，再填文件名。</p>'
             . '<form method="post" class="form form-inline" data-confirm="确定用服务器上的这个压缩包升级？旧程序会自动备份。">' . csrf_field()
-            . '<label>zip 文件名<input name="local_file" required placeholder="如 iptv-manager-v1.1.0.zip"></label>'
+            . '<label>zip 文件名<input name="local_file" required placeholder="如 iptv-manager-v1.1.1.zip"></label>'
             . '<button class="btn" type="submit" name="a" value="upgrade_local">从本地文件升级</button></form>';
     }
     echo '</section>';

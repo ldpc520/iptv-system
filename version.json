@@ -1,5 +1,5 @@
 {
-  "version": "1.1.0",
+  "version": "1.1.1",
   "url": "https://gh-proxy.com/https://github.com/ldpc520/iptv-system/archive/refs/heads/main.zip",
-  "notes": "新增数据备份（定时在线备份到 R2/OSS/COS/邮箱/WebDAV、立即备份、恢复）和在线升级（后台自动检测新版、手动确认升级、上传包/本地文件升级）"
+  "notes": "新增 8 组素雅双色主题切换：后台设置里点选即时预览，保存后后台、会员中心和登录页全站生效"
 }

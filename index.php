@@ -168,6 +168,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'settings_save':
                 set_setting('site_name', trim($_POST['site_name'] ?? '') ?: APP_NAME);
                 set_setting('global_ua', trim($_POST['global_ua'] ?? ''));
+                $palette = trim($_POST['theme_palette'] ?? 'turquoise');
+                if (isset(theme_palettes()[$palette])) set_setting('theme_palette', $palette);
                 flash('设置已保存'); break;
             case 'admin_password':
                 if (!password_verify($_POST['old'] ?? '', $adm['pass_hash'])) { flash('原密码不对', 'err'); break; }
@@ -308,7 +310,7 @@ function layout_head(string $title): void {
     global $siteName;
     $v = @filemtime(__DIR__ . '/assets/style.css') ?: APP_VERSION;
     echo '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">';
-    echo '<title>' . h($title) . ' - ' . h($siteName) . '</title><link rel="stylesheet" href="assets/style.css?v=' . $v . '"></head><body>';
+    echo '<title>' . h($title) . ' - ' . h($siteName) . '</title><link rel="stylesheet" href="assets/style.css?v=' . $v . '">' . theme_style() . '</head><body>';
     $f = take_flash();
     if ($f) echo '<div class="toast ' . ($f[1] === 'err' ? 'toast-err' : '') . '" id="toast">' . h($f[0]) . '</div>';
 }

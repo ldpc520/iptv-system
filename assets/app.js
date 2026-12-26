@@ -1,4 +1,4 @@
-// IPTV 管理系统 v1.1.0 前端：流体高亮、形变提交、长按删除、复制、toast
+// IPTV 管理系统 v1.1.1 前端：流体高亮、形变提交、长按删除、复制、toast
 (function () {
   // toast 自动消失
   var toast = document.getElementById('toast');
@@ -151,4 +151,14 @@
     };
     target.addEventListener('change', show); show();
   }
+})();
+
+// v1.1.1：主题配色点选即时预览（保存后才落库全站生效）
+(function () {
+  document.querySelectorAll('.palette-choice input[name="theme_palette"]').forEach(function (radio) {
+    radio.addEventListener('change', function () {
+      var vars = JSON.parse(radio.closest('.palette-choice').dataset.vars);
+      Object.keys(vars).forEach(function (k) { document.documentElement.style.setProperty(k, vars[k]); });
+    });
+  });
 })();

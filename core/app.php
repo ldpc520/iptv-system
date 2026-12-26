@@ -1,8 +1,8 @@
 <?php
-// IPTV 管理系统 v1.1.0 核心：数据库、会话、工具函数
+// IPTV 管理系统 v1.1.1 核心：数据库、会话、工具函数
 declare(strict_types=1);
 date_default_timezone_set('Asia/Shanghai');
-define('APP_VERSION', '1.1.0');
+define('APP_VERSION', '1.1.1');
 define('APP_NAME', 'IPTV 管理系统');
 
 function db_path(): string { return dirname(__DIR__) . '/data/iptv.db'; }
@@ -31,6 +31,33 @@ function q1(string $sql, array $p = []) { $r = q($sql, $p); return $r[0] ?? null
 function ex(string $sql, array $p = []): void { db()->prepare($sql)->execute($p); }
 function setting(string $k, string $def = ''): string { $r = q1("SELECT v FROM settings WHERE k=?", [$k]); return $r ? (string)$r['v'] : $def; }
 function set_setting(string $k, string $v): void { ex("INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", [$k, $v]); }
+// 8 组素雅双色主题：主色/辅色为原始色值成对使用，其余为同色系派生（文字加深保对比度、侧栏/背景基底）。
+// 默认 turquoise（松石+素灰）派生值与 v1.1.0 原样式一致，切换不改变默认外观。
+function theme_palettes(): array {
+    // [主色名, 辅色名, 主色, 辅色, accent-text, accent-dark, bg, sidebar, sidebar-deep, line, soft, on-accent]
+    return [
+        'rose'      => ['蔷薇', '湛蓝', '#ED765F', '#1F3D55', '#C8503C', '#A63E2E', '#F6F1EE', '#1F3D55', '#162E40', '#E8D8D2', '#FBE9E4', '#3D1D14'],
+        'luodian'   => ['螺甸紫', '芡实白', '#737699', '#E2E2E4', '#5B5E7D', '#454866', '#E2E2E4', '#454866', '#383B52', '#D2D3DC', '#ECECF0', '#FFFFFF'],
+        'wasong'    => ['瓦松绿', '凝脂', '#6C8C74', '#F1E7CC', '#4F7058', '#3E5A46', '#F1E7CC', '#40584A', '#33463B', '#D8DCC8', '#E7EFE4', '#FFFFFF'],
+        'coral'     => ['珊瑚红', '奶霜白', '#E8877D', '#F6E0C8', '#B44A40', '#93403A', '#F6E0C8', '#6B443F', '#573631', '#ECD2C2', '#FBE3DC', '#40201B'],
+        'qiubo'     => ['秋波', '浅米', '#68AEC6', '#F9F9DD', '#37748E', '#2C5E73', '#F9F9DD', '#315E6E', '#274B57', '#D4E2D8', '#E2F0F4', '#17333F'],
+        'mihuang'   => ['蜜黄', '月魄', '#FBD159', '#B2B6B5', '#8A6D00', '#6E5700', '#F1F0E4', '#5F6663', '#4C524F', '#DDD8BE', '#FFF0B8', '#4A3A00'],
+        'lotus'     => ['荷叶绿', '珍珠灰', '#8CB782', '#F2EFE7', '#527F4B', '#41663C', '#F2EFE7', '#405A3D', '#33482F', '#D5DFCA', '#E6EFE0', '#22331F'],
+        'turquoise' => ['松石', '素灰色', '#6CA9AE', '#576570', '#3F7D83', '#2F5F64', '#EEF3F3', '#3D4A52', '#323E45', '#DDE5E7', '#E7F0F0', '#FFFFFF'],
+    ];
+}
+function theme_palette_key(): string {
+    $k = setting('theme_palette', 'turquoise');
+    return isset(theme_palettes()[$k]) ? $k : 'turquoise';
+}
+// 输出 :root{} 变量（特异性与 style.css 的 :root 相同且在其后加载，不要改成 html{}）
+function theme_style(): string {
+    $p = theme_palettes()[theme_palette_key()];
+    return '<style>:root{--accent:' . $p[2] . ';--aux:' . $p[3]
+        . ';--accent-text:' . $p[4] . ';--accent-dark:' . $p[5]
+        . ';--bg:' . $p[6] . ';--sidebar:' . $p[7] . ';--sidebar-deep:' . $p[8]
+        . ';--line:' . $p[9] . ';--soft:' . $p[10] . ';--on-accent:' . $p[11] . '}</style>';
+}
 function now(): string { return date('Y-m-d H:i:s'); }
 function h($s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 function client_ip(): string { return $_SERVER['REMOTE_ADDR'] ?? ''; }

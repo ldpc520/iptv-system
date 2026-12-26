@@ -1,6 +1,6 @@
-/* IPTV 管理系统 v1.1.0 — 松石 #6CA9AE + 素灰 #576570，风格1克制动效 */
+/* IPTV 管理系统 v1.1.1 — 8 组素雅双色主题（默认松石 #6CA9AE + 素灰 #576570），风格1克制动效 */
 *{box-sizing:border-box}
-:root{--accent:#6CA9AE;--accent-text:#3F7D83;--accent-dark:#2F5F64;--ink:#24313a;--muted:#6b7a83;--line:#dde5e7;--bg:#eef3f3;--card:#fff;--sidebar:#3d4a52;--sidebar-deep:#323e45;--danger:#c0392b;--ok:#2e7d4f}
+:root{--accent:#6CA9AE;--aux:#576570;--accent-text:#3F7D83;--accent-dark:#2F5F64;--on-accent:#fff;--ink:#24313a;--muted:#6b7a83;--line:#dde5e7;--bg:#eef3f3;--soft:#e7f0f0;--card:#fff;--sidebar:#3d4a52;--sidebar-deep:#323e45;--danger:#c0392b;--ok:#2e7d4f}
 html,body{margin:0;padding:0}
 body{font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.55}
 a{color:var(--accent-text);text-decoration:none}
@@ -13,10 +13,10 @@ a:hover{text-decoration:underline}
 .status-ok{color:var(--ok);font-weight:600}
 .status-bad{color:var(--danger);font-weight:600}
 .btn{display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:4px 14px;background:#fff;border:1px solid var(--accent);border-radius:6px;color:var(--accent-text);font-size:14px;cursor:pointer;transition:background .25s,color .25s,transform .15s;white-space:nowrap}
-.btn:hover{background:var(--accent);color:#fff;text-decoration:none}
+.btn:hover{background:var(--accent);color:var(--on-accent);text-decoration:none}
 .btn:active{transform:scale(.97)}
-.btn-primary{background:var(--accent);color:#fff}
-.btn-primary:hover{background:var(--accent-dark)}
+.btn-primary{background:var(--accent);color:var(--on-accent)}
+.btn-primary:hover{background:var(--accent-dark);color:#fff}
 .btn-danger{border-color:var(--danger);color:var(--danger)}
 .btn-danger:hover{background:var(--danger);color:#fff}
 .btn-sm{min-height:28px;padding:2px 10px;font-size:13px}
@@ -24,7 +24,7 @@ a:hover{text-decoration:underline}
 .hold-btn{position:relative;overflow:hidden}
 .hold-btn .hold-fill{position:absolute;inset:0;background:rgba(192,57,43,.25);transform:scaleX(0);transform-origin:left}
 input,select,textarea{font:inherit;color:var(--ink);background:#fff;border:1px solid var(--line);border-radius:6px;padding:7px 10px;min-height:34px;width:100%}
-input:focus,select:focus,textarea:focus{outline:2px solid rgba(108,169,174,.45);border-color:var(--accent)}
+input:focus,select:focus,textarea:focus{outline:2px solid color-mix(in srgb,var(--accent) 45%,transparent);border-color:var(--accent)}
 label{display:block;font-size:13px;color:var(--muted)}
 label input,label select,label textarea{margin-top:4px;color:var(--ink)}
 .form{display:flex;flex-direction:column;gap:12px;max-width:640px}
@@ -35,7 +35,7 @@ label input,label select,label textarea{margin-top:4px;color:var(--ink)}
 .switch-label{display:flex;align-items:center;gap:10px;padding-bottom:6px}
 .jelly{position:relative;display:inline-block;width:44px;height:24px;cursor:pointer;flex:none}
 .jelly input{opacity:0;width:0;height:0;position:absolute}
-.jelly span{position:absolute;inset:0;background:#c8d4d6;border-radius:99px;transition:background .3s}
+.jelly span{position:absolute;inset:0;background:color-mix(in srgb,var(--accent) 30%,#fff);border-radius:99px;transition:background .3s}
 .jelly span::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;background:#fff;border-radius:50%;transition:transform .35s cubic-bezier(.34,1.56,.64,1),width .2s;box-shadow:0 1px 3px rgba(0,0,0,.25)}
 .jelly input:checked+span{background:var(--accent)}
 .jelly input:checked+span::after{transform:translateX(20px)}
@@ -49,8 +49,8 @@ label input,label select,label textarea{margin-top:4px;color:var(--ink)}
 .toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:var(--accent-dark);color:#fff;padding:10px 20px;border-radius:8px;z-index:99;box-shadow:0 6px 20px rgba(0,0,0,.2);animation:rise .3s ease both;max-width:90vw;text-align:center}
 .toast-err{background:var(--danger)}
 /* 登录/会员 */
-.auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:linear-gradient(150deg,#e7f0f0,#dfe9ea)}
-.auth-card{background:#fff;border-radius:16px;padding:30px 28px;width:100%;max-width:400px;box-shadow:0 12px 36px rgba(47,95,100,.16)}
+.auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:linear-gradient(150deg,var(--soft),var(--bg))}
+.auth-card{background:#fff;border-radius:16px;padding:30px 28px;width:100%;max-width:400px;box-shadow:0 12px 36px color-mix(in srgb,var(--accent-dark) 22%,transparent)}
 .auth-card h1{margin:0 0 6px;font-size:22px;color:var(--accent-dark)}
 .auth-card .form{margin-top:16px}
 .auth-card .btn-primary{width:100%;min-height:40px}
@@ -101,7 +101,7 @@ body.sb-collapsed .sidebar{margin-left:-210px}
 .table-wrap{overflow-x:auto}
 table{width:100%;border-collapse:collapse;min-width:640px}
 th,td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle;white-space:nowrap}
-th{color:var(--muted);font-weight:600;font-size:13px;background:#f7fafa}
+th{color:var(--muted);font-weight:600;font-size:13px;background:color-mix(in srgb,var(--soft) 55%,#fff)}
 .url-cell{max-width:300px;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:12.5px}
 .ops .btn{margin:0 4px 4px 0}
 .logo{width:22px;height:22px;object-fit:contain;vertical-align:-6px;border-radius:4px;background:#fff}
@@ -131,7 +131,21 @@ th{color:var(--muted);font-weight:600;font-size:13px;background:#f7fafa}
 .timeline li{position:relative;padding:0 0 14px 26px}
 .timeline li::before{content:"";position:absolute;left:6px;top:16px;bottom:0;width:2px;background:var(--line)}
 .timeline li:last-child::before{display:none}
-.tl-dot{position:absolute;left:0;top:4px;width:14px;height:14px;border-radius:50%;background:var(--accent);border:3px solid #e3efef}
+.tl-dot{position:absolute;left:0;top:4px;width:14px;height:14px;border-radius:50%;background:var(--accent);border:3px solid var(--soft)}
 .timeline p{margin:2px 0 0;color:var(--muted);font-size:13px}
-.log-box{background:#f7fafa;border:1px solid var(--line);border-radius:8px;padding:12px;font-size:12.5px;overflow-x:auto;white-space:pre-wrap;word-break:break-all;margin:0}
+.log-box{background:color-mix(in srgb,var(--soft) 55%,#fff);border:1px solid var(--line);border-radius:8px;padding:12px;font-size:12.5px;overflow-x:auto;white-space:pre-wrap;word-break:break-all;margin:0}
 input[type=file]{padding:6px 10px}
+
+/* v1.1.1 素雅双色主题选择卡 */
+.palette-field{display:flex;flex-direction:column;gap:8px}
+.palette-title{font-size:13px;color:var(--muted)}
+.palette-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.palette-choice{position:relative;display:flex;flex-direction:column;gap:4px;padding:10px;background:#fff;border:1px solid var(--line);border-radius:10px;cursor:pointer;transition:transform .25s,border-color .25s,box-shadow .25s}
+.palette-choice:hover{transform:translateY(-2px);border-color:var(--accent);box-shadow:0 6px 16px color-mix(in srgb,var(--accent) 22%,transparent)}
+.palette-choice:has(input:checked){border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.palette-choice input{position:absolute;opacity:0;pointer-events:none;width:auto;min-height:0}
+.palette-swatches{display:flex;height:28px;overflow:hidden;border-radius:7px;border:1px solid rgba(0,0,0,.08)}
+.palette-swatches i{flex:1}
+.palette-name{font-size:13.5px;font-weight:700;color:var(--ink)}
+.palette-choice small{font-size:11px;color:var(--muted);letter-spacing:.02em}
+@media(max-width:700px){.palette-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
