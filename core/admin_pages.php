@@ -1,0 +1,361 @@
+<?php
+// 后台各页（由 index.php 引入，$page 已定版）
+if ($page === 'dashboard') {
+    $catN = (int)q1("SELECT COUNT(*) c FROM categories")['c'];
+    $chN = (int)q1("SELECT COUNT(*) c FROM channels")['c'];
+    $chOn = (int)q1("SELECT COUNT(*) c FROM channels WHERE enabled=1")['c'];
+    $memN = (int)q1("SELECT COUNT(*) c FROM members")['c'];
+    $memValid = (int)q1("SELECT COUNT(*) c FROM members WHERE status=1 AND expire_at > ?", [now()])['c'];
+    $cardUnused = (int)q1("SELECT COUNT(*) c FROM cards WHERE status=0")['c'];
+    $todaySub = (int)q1("SELECT COUNT(*) c FROM sub_logs WHERE date(created_at)=date('now','localtime')")['c'];
+    echo '<div class="stat-grid">';
+    foreach ([['分类', $catN], ['频道（启用 ' . $chOn . '）', $chN], ['会员（有效 ' . $memValid . '）', $memN], ['未用卡密', $cardUnused], ['今日订阅拉取', $todaySub]] as [$label, $n]) {
+        echo '<div class="stat card rise"><div class="stat-num">' . $n . '</div><div class="muted">' . h($label) . '</div></div>';
+    }
+    echo '</div>';
+    $rows = q("SELECT c.name, COUNT(ch.id) n FROM categories c LEFT JOIN channels ch ON ch.cat_id=c.id GROUP BY c.id ORDER BY c.sort,c.id");
+    $uncat = (int)q1("SELECT COUNT(*) c FROM channels WHERE cat_id=0")['c'];
+    if ($uncat > 0) $rows[] = ['name' => '未分类', 'n' => $uncat];
+    $max = 1; foreach ($rows as $row) $max = max($max, (int)$row['n']);
+    echo '<section class="card rise"><h2>各分类频道数</h2>';
+    if (!$rows) echo '<p class="muted">还没有分类，先去<a href="index.php?r=admin&page=categories">建分类</a>，或<a href="index.php?r=admin&page=import">批量导入</a>自动建。</p>';
+    foreach ($rows as $row) {
+        $w = (int)round((int)$row['n'] / $max * 100);
+        echo '<div class="bar-row"><span class="bar-label">' . h($row['name']) . '</span><span class="bar-track"><span class="bar-fill" style="width:' . $w . '%"></span></span><span class="bar-num">' . (int)$row['n'] . '</span></div>';
+    }
+    echo '</section>';
+}
+
+if ($page === 'categories') {
+    $edit = isset($_GET['edit']) ? q1("SELECT * FROM categories WHERE id=?", [(int)$_GET['edit']]) : null;
+    echo '<section class="card rise"><h2>' . ($edit ? '编辑分类' : '添加分类') . '</h2><form method="post" class="form form-inline">' . csrf_field();
+    echo '<input type="hidden" name="a" value="cat_save"><input type="hidden" name="id" value="' . (int)($edit['id'] ?? 0) . '">';
+    echo '<label>分类名<input name="name" required value="' . h($edit['name'] ?? '') . '" placeholder="如 央视"></label>';
+    echo '<label>排序<input type="number" name="sort" value="' . (int)($edit['sort'] ?? 0) . '"></label>';
+    echo '<label class="switch-label">启用<label class="jelly"><input type="checkbox" name="enabled" ' . (!$edit || $edit['enabled'] ? 'checked' : '') . '><span></span></label></label>';
+    echo '<button class="btn btn-primary morph" type="submit">保存</button>';
+    if ($edit) echo '<a class="btn" href="index.php?r=admin&page=categories">取消编辑</a>';
+    echo '</form></section>';
+    $rows = q("SELECT c.*, COUNT(ch.id) n FROM categories c LEFT JOIN channels ch ON ch.cat_id=c.id GROUP BY c.id ORDER BY c.sort ASC,c.id ASC");
+    echo '<section class="card rise"><h2>全部分类（' . count($rows) . '）</h2><div class="table-wrap"><table><thead><tr><th>分类名</th><th>频道数</th><th>排序</th><th>启用</th><th>操作</th></tr></thead><tbody>';
+    foreach ($rows as $row) {
+        echo '<tr><td>' . h($row['name']) . '</td><td>' . (int)$row['n'] . '</td><td>' . (int)$row['sort'] . '</td><td>';
+        echo '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="cat_toggle"><input type="hidden" name="id" value="' . $row['id'] . '"><label class="jelly"><input type="checkbox" ' . ($row['enabled'] ? 'checked' : '') . ' onchange="this.form.submit()"><span></span></label></form></td>';
+        echo '<td class="ops"><a class="btn btn-sm" href="index.php?r=admin&page=categories&edit=' . $row['id'] . '">编辑</a>';
+        foreach (['up' => '上移', 'down' => '下移'] as $dir => $label) {
+            echo '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="cat_move"><input type="hidden" name="id" value="' . $row['id'] . '"><input type="hidden" name="dir" value="' . $dir . '"><button class="btn btn-sm" type="submit">' . $label . '</button></form>';
+        }
+        echo '<form method="post" class="inline" data-confirm="删除分类「' . h($row['name']) . '」？其中 ' . (int)$row['n'] . ' 个频道将移到未分类。">' . csrf_field() . '<input type="hidden" name="a" value="cat_delete"><input type="hidden" name="mode" value="move"><input type="hidden" name="id" value="' . $row['id'] . '"><button class="btn btn-sm btn-danger" type="submit">删除</button></form>';
+        echo '<form method="post" class="inline" data-confirm="连带删除分类「' . h($row['name']) . '」和其中 ' . (int)$row['n'] . ' 个频道？删了找不回。">' . csrf_field() . '<input type="hidden" name="a" value="cat_delete"><input type="hidden" name="mode" value="delete"><input type="hidden" name="id" value="' . $row['id'] . '"><button class="btn btn-sm btn-danger" type="submit">连频道删</button></form>';
+        echo '</td></tr>';
+    }
+    echo '</tbody></table></div><p class="muted">停用的分类不会出现在会员订阅里。删分类默认把频道移到未分类，「连频道删」才一起删。</p></section>';
+}
+
+if ($page === 'channels') {
+    $cats = q("SELECT * FROM categories ORDER BY sort ASC,id ASC");
+    $edit = isset($_GET['edit']) ? q1("SELECT * FROM channels WHERE id=?", [(int)$_GET['edit']]) : null;
+    echo '<section class="card rise"><h2>' . ($edit ? '编辑频道' : '添加频道') . '</h2><form method="post" class="form form-grid">' . csrf_field();
+    echo '<input type="hidden" name="a" value="ch_save"><input type="hidden" name="id" value="' . (int)($edit['id'] ?? 0) . '">';
+    echo '<label>频道名<input name="name" required value="' . h($edit['name'] ?? '') . '" placeholder="如 CCTV1 综合"></label>';
+    echo '<label>分类<select name="cat_id"><option value="0">未分类</option>';
+    foreach ($cats as $c) echo '<option value="' . $c['id'] . '"' . ($edit && (int)$edit['cat_id'] === (int)$c['id'] ? ' selected' : '') . '>' . h($c['name']) . '</option>';
+    echo '</select></label>';
+    echo '<label class="wide">播放地址<input name="url" required value="' . h($edit['url'] ?? '') . '" placeholder="https://…/index.m3u8"></label>';
+    echo '<label>台标 logo（可选）<input name="logo" value="' . h($edit['logo'] ?? '') . '" placeholder="https://…/logo.png"></label>';
+    echo '<label>频道 UA（可选，覆盖全局）<input name="ua" value="' . h($edit['ua'] ?? '') . '" placeholder="留空用全局 UA"></label>';
+    echo '<label>排序<input type="number" name="sort" value="' . (int)($edit['sort'] ?? 0) . '"></label>';
+    echo '<label class="switch-label">启用<label class="jelly"><input type="checkbox" name="enabled" ' . (!$edit || $edit['enabled'] ? 'checked' : '') . '><span></span></label></label>';
+    echo '<div><button class="btn btn-primary morph" type="submit">保存频道</button> ';
+    if ($edit) echo '<a class="btn" href="index.php?r=admin&page=channels">取消编辑</a>';
+    echo '</div></form></section>';
+
+    $qStr = trim($_GET['q'] ?? ''); $catFilter = $_GET['cat'] ?? '';
+    $where = []; $params = [];
+    if ($qStr !== '') { $where[] = 'ch.name LIKE ?'; $params[] = '%' . $qStr . '%'; }
+    if ($catFilter !== '') { $where[] = 'ch.cat_id=?'; $params[] = (int)$catFilter; }
+    $whereSql = $where ? ' WHERE ' . implode(' AND ', $where) : '';
+    $total = (int)q1("SELECT COUNT(*) c FROM channels ch" . $whereSql, $params)['c'];
+    $per = 20; $pages = max(1, (int)ceil($total / $per)); $p = min($pages, max(1, (int)($_GET['p'] ?? 1)));
+    $rows = q("SELECT ch.*, c.name cat_name FROM channels ch LEFT JOIN categories c ON c.id=ch.cat_id" . $whereSql . " ORDER BY ch.cat_id, ch.sort ASC, ch.id ASC LIMIT $per OFFSET " . (($p - 1) * $per), $params);
+    echo '<section class="card rise"><h2>频道列表（' . $total . '）</h2>';
+    echo '<form method="get" class="form form-inline filter-form"><input type="hidden" name="r" value="admin"><input type="hidden" name="page" value="channels">';
+    echo '<label>搜索<input name="q" value="' . h($qStr) . '" placeholder="频道名"></label><label>分类<select name="cat"><option value="">全部分类</option><option value="0"' . ($catFilter === '0' ? ' selected' : '') . '>未分类</option>';
+    foreach ($cats as $c) echo '<option value="' . $c['id'] . '"' . ($catFilter === (string)$c['id'] ? ' selected' : '') . '>' . h($c['name']) . '</option>';
+    echo '</select></label><button class="btn" type="submit">筛选</button>';
+    echo '<a class="btn" href="index.php?r=export&type=txt">导出 TXT</a><a class="btn" href="index.php?r=export&type=m3u">导出 M3U</a></form>';
+    echo '<form method="post" data-confirm="批量删除选中的频道？">' . csrf_field() . '<input type="hidden" name="a" value="ch_batch_delete">';
+    echo '<div class="table-wrap"><table><thead><tr><th><input type="checkbox" id="checkAll"></th><th>频道名</th><th>分类</th><th>播放地址</th><th>UA</th><th>启用</th><th>操作</th></tr></thead><tbody>';
+    foreach ($rows as $row) {
+        echo '<tr><td><input type="checkbox" class="row-check" name="ids[]" value="' . $row['id'] . '"></td>';
+        echo '<td>' . ($row['logo'] ? '<img class="logo" src="' . h($row['logo']) . '" alt="" onerror="this.remove()"> ' : '') . h($row['name']) . '</td>';
+        echo '<td>' . h($row['cat_name'] ?? '未分类') . '</td><td class="url-cell" title="' . h($row['url']) . '">' . h($row['url']) . '</td>';
+        echo '<td>' . ($row['ua'] !== '' ? '<span title="' . h($row['ua']) . '">专属</span>' : '<span class="muted">全局</span>') . '</td><td>';
+        echo '<label class="jelly"><input type="checkbox" ' . ($row['enabled'] ? 'checked' : '') . ' data-toggle-channel="' . $row['id'] . '"><span></span></label></td>';
+        echo '<td class="ops"><a class="btn btn-sm" href="index.php?r=admin&page=channels&edit=' . $row['id'] . '">编辑</a>';
+        echo '<button class="btn btn-sm btn-danger hold-btn" type="button" data-hold-action="ch_delete" data-hold-id="' . $row['id'] . '" title="长按删除">长按删除</button></td></tr>';
+    }
+    echo '</tbody></table></div><button class="btn btn-danger" type="submit">批量删除选中</button></form>';
+    if ($pages > 1) {
+        echo '<nav class="pager">';
+        for ($i = 1; $i <= $pages; $i++) echo '<a class="btn btn-sm' . ($i === $p ? ' btn-primary' : '') . '" href="index.php?r=admin&page=channels&p=' . $i . '&q=' . urlencode($qStr) . '&cat=' . urlencode($catFilter) . '">' . $i . '</a> ';
+        echo '</nav>';
+    }
+    echo '</section>';
+    // 隐藏表单：频道开关/长按删除共用
+    echo '<form method="post" id="chActionForm" class="hidden">' . csrf_field() . '<input type="hidden" name="a" id="chActionA"><input type="hidden" name="id" id="chActionId"></form>';
+}
+
+if ($page === 'import') {
+    echo '<section class="card rise"><h2>批量导入频道</h2><p class="muted">粘贴 txt 或 m3u 文本，自动识别。txt 用「分类,#genre#」分段；m3u 读 group-title 和 tvg-logo。没有的分类会自动建。</p>';
+    echo '<form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="import">';
+    echo '<label>频道文本<textarea name="text" rows="14" required placeholder="央视,#genre#&#10;CCTV1 综合,https://example.com/cctv1.m3u8&#10;&#10;或 m3u：&#10;#EXTM3U&#10;#EXTINF:-1 group-title=&quot;央视&quot;,CCTV1 综合&#10;https://example.com/cctv1.m3u8"></textarea></label>';
+    echo '<label class="switch-label">重复地址跳过<label class="jelly"><input type="checkbox" name="dedupe" checked><span></span></label></label>';
+    echo '<button class="btn btn-primary morph" type="submit">开始导入</button></form></section>';
+}
+
+if ($page === 'members') {
+    $qStr = trim($_GET['q'] ?? '');
+    $rows = $qStr !== '' ? q("SELECT * FROM members WHERE username LIKE ? ORDER BY id DESC", ['%' . $qStr . '%']) : q("SELECT * FROM members ORDER BY id DESC");
+    echo '<section class="card rise"><h2>会员管理（' . count($rows) . '）</h2>';
+    echo '<form method="get" class="form form-inline"><input type="hidden" name="r" value="admin"><input type="hidden" name="page" value="members"><label>搜索用户名<input name="q" value="' . h($qStr) . '"></label><button class="btn" type="submit">搜索</button></form>';
+    echo '<div class="table-wrap"><table><thead><tr><th>用户名</th><th>到期时间</th><th>状态</th><th>订阅拉取</th><th>最后拉取</th><th>操作</th></tr></thead><tbody>';
+    foreach ($rows as $m) {
+        $valid = member_valid($m);
+        echo '<tr><td>' . h($m['username']) . '</td><td>' . h($m['expire_at'] ?? '未开通') . ($valid ? '（剩 ' . days_left($m) . ' 天）' : '') . '</td>';
+        echo '<td>' . ((int)$m['status'] !== 1 ? '<span class="status-bad">已禁用</span>' : ($valid ? '<span class="status-ok">有效</span>' : '<span class="status-bad">已到期</span>')) . '</td>';
+        echo '<td>' . (int)$m['sub_count'] . ' 次</td><td>' . h($m['last_sub_at'] ?? '-') . ($m['last_sub_ip'] ? '<br><span class="muted">' . h($m['last_sub_ip']) . '</span>' : '') . '</td>';
+        echo '<td class="ops">';
+        echo '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="member_add_days"><input type="hidden" name="id" value="' . $m['id'] . '"><input type="number" name="days" value="30" class="days-input" title="加减天数"><button class="btn btn-sm" type="submit">加天数</button></form>';
+        echo '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="member_toggle"><input type="hidden" name="id" value="' . $m['id'] . '"><button class="btn btn-sm" type="submit">' . ((int)$m['status'] ? '禁用' : '启用') . '</button></form>';
+        echo '<form method="post" class="inline" data-confirm="重置该会员订阅地址？旧地址立即失效。">' . csrf_field() . '<input type="hidden" name="a" value="member_reset_token"><input type="hidden" name="id" value="' . $m['id'] . '"><button class="btn btn-sm" type="submit">重置订阅</button></form>';
+        echo '<form method="post" class="inline" data-confirm="删除会员「' . h($m['username']) . '」？">' . csrf_field() . '<input type="hidden" name="a" value="member_delete"><input type="hidden" name="id" value="' . $m['id'] . '"><button class="btn btn-sm btn-danger" type="submit">删除</button></form>';
+        echo '</td></tr>';
+    }
+    echo '</tbody></table></div></section>';
+}
+
+if ($page === 'cards') {
+    echo '<section class="card rise"><h2>生成卡密</h2><form method="post" class="form form-inline">' . csrf_field() . '<input type="hidden" name="a" value="cards_gen">';
+    echo '<label>数量<input type="number" name="count" value="10" min="1" max="1000"></label>';
+    echo '<label>每张天数<input type="number" name="days" value="30" min="1"></label>';
+    echo '<label>备注/批次说明<input name="note" placeholder="如 闲鱼第一批"></label>';
+    echo '<button class="btn btn-primary morph" type="submit">生成</button>';
+    echo '<a class="btn" href="index.php?r=export_cards">导出未用卡密</a></form>';
+    echo '<p class="muted">数量填 1 就是单张。卡密格式 XXXX-XXXX-XXXX-XXXX，已去掉易混字符。</p></section>';
+    $status = $_GET['status'] ?? ''; $batch = $_GET['batch'] ?? '';
+    $where = []; $params = [];
+    if ($status !== '') { $where[] = 'c.status=?'; $params[] = (int)$status; }
+    if ($batch !== '') { $where[] = 'c.batch=?'; $params[] = $batch; }
+    $rows = q("SELECT c.*, m.username used_name FROM cards c LEFT JOIN members m ON m.id=c.used_by" . ($where ? ' WHERE ' . implode(' AND ', $where) : '') . " ORDER BY c.id DESC LIMIT 200", $params);
+    echo '<section class="card rise"><h2>卡密列表（' . count($rows) . '）</h2>';
+    echo '<form method="get" class="form form-inline"><input type="hidden" name="r" value="admin"><input type="hidden" name="page" value="cards">';
+    echo '<label>状态<select name="status"><option value="">全部</option>';
+    foreach ([0 => '未用', 1 => '已用', 2 => '作废'] as $k => $label) echo '<option value="' . $k . '"' . ($status === (string)$k ? ' selected' : '') . '>' . $label . '</option>';
+    echo '</select></label><label>批次<input name="batch" value="' . h($batch) . '" placeholder="批次号"></label><button class="btn" type="submit">筛选</button></form>';
+    echo '<div class="table-wrap"><table><thead><tr><th>卡密</th><th>天数</th><th>状态</th><th>批次/备注</th><th>使用者</th><th>兑换时间</th><th>操作</th></tr></thead><tbody>';
+    foreach ($rows as $c) {
+        $st = [0 => '<span class="status-ok">未用</span>', 1 => '<span class="muted">已用</span>', 2 => '<span class="status-bad">作废</span>'][(int)$c['status']];
+        echo '<tr><td class="mono">' . h($c['code']) . '</td><td>' . (int)$c['days'] . '</td><td>' . $st . '</td>';
+        echo '<td>' . h($c['batch']) . ($c['note'] ? '<br><span class="muted">' . h($c['note']) . '</span>' : '') . '</td>';
+        echo '<td>' . h($c['used_name'] ?? '-') . '</td><td>' . h($c['used_at'] ?? '-') . '</td><td class="ops">';
+        if ((int)$c['status'] === 0) echo '<button class="btn btn-sm copy-text" type="button" data-text="' . h($c['code']) . '">复制</button><form method="post" class="inline" data-confirm="作废这张卡密？">' . csrf_field() . '<input type="hidden" name="a" value="card_void"><input type="hidden" name="id" value="' . $c['id'] . '"><button class="btn btn-sm btn-danger" type="submit">作废</button></form>';
+        echo '</td></tr>';
+    }
+    echo '</tbody></table></div></section>';
+}
+
+if ($page === 'settings') {
+    $presets = [
+        'okhttp' => 'okhttp/4.12.0',
+        'ExoPlayer' => 'ExoPlayerLib/2.18.1',
+        'VLC' => 'VLC/3.0.20 LibVLC/3.0.20',
+        '浏览器' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
+    ];
+    echo '<section class="card rise"><h2>站点设置</h2><form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="settings_save">';
+    echo '<label>站点名称<input name="site_name" value="' . h(setting('site_name', APP_NAME)) . '"></label>';
+    echo '<label>全局 UA（User-Agent）<input name="global_ua" id="globalUa" value="' . h(setting('global_ua')) . '" placeholder="留空则订阅不带 UA"></label>';
+    echo '<div class="preset-row"><span class="muted">常用 UA 一键填：</span>';
+    foreach ($presets as $label => $ua) echo '<button class="btn btn-sm preset-ua" type="button" data-ua="' . h($ua) . '">' . h($label) . '</button>';
+    echo '<button class="btn btn-sm preset-ua" type="button" data-ua="">清空</button></div>';
+    echo '<p class="muted">m3u 订阅会带 #EXTVLCOPT:http-user-agent，txt 订阅首行带 #UA= 注释。频道单独填了 UA 时以频道为准。</p>';
+    echo '<button class="btn btn-primary morph" type="submit">保存设置</button></form></section>';
+}
+
+if ($page === 'password') {
+    echo '<section class="card rise narrow"><h2>修改管理员密码</h2><form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="admin_password">';
+    echo '<label>原密码<input type="password" name="old" required autocomplete="current-password"></label>';
+    echo '<label>新密码<input type="password" name="new" required autocomplete="new-password"></label>';
+    echo '<button class="btn btn-primary morph" type="submit">修改</button></form></section>';
+}
+
+if ($page === 'backup') {
+    $bk = bk_settings();
+    if (($bk['bk_token'] ?? '') === '') { $bk['bk_token'] = bin2hex(random_bytes(16)); set_setting('bk_token', $bk['bk_token']); }
+    $btab = $_GET['tab'] ?? 'settings';
+    if (!in_array($btab, ['settings', 'now', 'restore'], true)) $btab = 'settings';
+    $bkNext = bk_next_time($bk);
+    $statusText = ((int)$bk['bk_last_attempt'] ? date('Y-m-d H:i:s', (int)$bk['bk_last_attempt']) : '从未备份')
+        . ($bk['bk_last_status'] === 'ok' ? '（成功）' : ($bk['bk_last_status'] === 'fail' ? '（失败）' : ''));
+    echo '<div class="tabs sub-tabs" data-glider><span class="glider"></span>';
+    foreach (['settings' => '备份设置', 'now' => '立即备份与记录', 'restore' => '恢复'] as $k => $label) {
+        echo '<a class="tab' . ($btab === $k ? ' active' : '') . '" href="index.php?r=admin&page=backup&tab=' . $k . '">' . $label . '</a>';
+    }
+    echo '</div>';
+
+    if ($btab === 'settings') {
+        $secret = function (string $key, string $label) use ($bk) {
+            $set = trim((string)($bk[$key] ?? '')) !== '';
+            return '<label>' . h($label) . '<input type="password" name="' . $key . '" value="" autocomplete="new-password" readonly onfocus="this.removeAttribute(\'readonly\')" placeholder="'
+                . ($set ? '已设置，留空不改' : '未设置') . '"></label>';
+        };
+        $plain = function (string $key, string $label, string $ph = '') use ($bk) {
+            return '<label>' . h($label) . '<input name="' . $key . '" value="' . h($bk[$key] ?? '') . '" placeholder="' . h($ph) . '" autocomplete="off"></label>';
+        };
+        echo '<section class="card rise"><h2>定时在线备份</h2>';
+        echo '<p class="muted">状态：<strong>' . ($bk['bk_enabled'] === '1' ? '已启用' : '未启用') . '</strong>（' . h(bk_target_label($bk['bk_target'])) . '） · 上次备份：' . h($statusText)
+            . ($bk['bk_enabled'] === '1' && $bkNext ? ' · 下次：' . date('Y-m-d H:i', $bkNext) : '') . '</p>';
+        if ($bk['bk_last_msg'] !== '') echo '<p class="muted">' . h($bk['bk_last_msg']) . '</p>';
+        echo '<form method="post" class="form" id="bkForm">' . csrf_field();
+        echo '<label class="switch-label">启用定时备份（有人访问时到期自动触发，也可用下方计划任务地址）<label class="jelly"><input type="checkbox" name="bk_enabled" value="1" ' . ($bk['bk_enabled'] === '1' ? 'checked' : '') . '><span></span></label></label>';
+        echo '<div class="form-grid">';
+        echo '<label>备份间隔<select name="bk_interval_days">';
+        foreach ([1 => '每天', 3 => '每 3 天', 7 => '每周', 30 => '每月'] as $d => $label) {
+            echo '<option value="' . $d . '"' . ((int)$bk['bk_interval_days'] === $d ? ' selected' : '') . '>' . $label . '</option>';
+        }
+        echo '</select></label>';
+        echo '<label>保留份数（本地和远程都按此清理，邮箱除外）<input type="number" name="bk_keep" min="1" max="100" value="' . h($bk['bk_keep']) . '"></label>';
+        echo '<label>备份内容<select name="bk_content">'
+            . '<option value="db"' . ($bk['bk_content'] === 'db' ? ' selected' : '') . '>仅数据库</option>'
+            . '<option value="db_attach"' . ($bk['bk_content'] !== 'db' ? ' selected' : '') . '>数据库 + 附件</option></select></label>';
+        echo '<label>备份目标<select name="bk_target" id="bkTarget">';
+        foreach (['r2' => 'Cloudflare R2（默认）', 'oss' => '阿里云 OSS', 'cos' => '腾讯云 COS', 'mail' => '邮箱（SMTP 附件）', 'webdav' => 'WebDAV', 'local' => '仅本地'] as $k => $label) {
+            echo '<option value="' . $k . '"' . ($bk['bk_target'] === $k ? ' selected' : '') . '>' . $label . '</option>';
+        }
+        echo '</select></label></div>';
+        echo '<p class="muted">本项目没有上传文件，「数据库 + 附件」目前和仅数据库一样，预留给以后有附件时用。备份包会清除备份密钥、触发令牌和会员订阅 token，恢复后会员订阅地址重新生成、备份配置要重填。</p>';
+
+        echo '<div class="bk-section" data-target="r2"><h3>Cloudflare R2</h3><div class="form-grid">'
+            . $plain('bk_r2_account_id', 'Account ID') . $plain('bk_r2_bucket', 'Bucket')
+            . $secret('bk_r2_access_key_id', 'AccessKey ID') . $secret('bk_r2_secret', 'Secret Access Key')
+            . $plain('bk_r2_prefix', '存放目录（前缀）', 'iptv-backup') . '</div></div>';
+        echo '<div class="bk-section" data-target="oss"><h3>阿里云 OSS</h3><div class="form-grid">'
+            . $plain('bk_oss_endpoint', 'Endpoint', 'oss-cn-hangzhou.aliyuncs.com') . $plain('bk_oss_bucket', 'Bucket')
+            . $secret('bk_oss_access_key_id', 'AccessKey ID') . $secret('bk_oss_secret', 'AccessKey Secret')
+            . $plain('bk_oss_prefix', '存放目录（前缀）', 'iptv-backup') . '</div></div>';
+        echo '<div class="bk-section" data-target="cos"><h3>腾讯云 COS</h3><div class="form-grid">'
+            . $plain('bk_cos_region', 'Region', 'ap-guangzhou') . $plain('bk_cos_bucket', 'Bucket（带 APPID）')
+            . $secret('bk_cos_secret_id', 'SecretId') . $secret('bk_cos_secret_key', 'SecretKey')
+            . $plain('bk_cos_prefix', '存放目录（前缀）', 'iptv-backup') . '</div></div>';
+        echo '<div class="bk-section" data-target="mail"><h3>邮箱（SMTP）</h3><div class="form-grid">'
+            . $plain('bk_mail_host', 'SMTP 服务器', 'smtp.qq.com')
+            . '<label>端口<input type="number" name="bk_mail_port" value="' . h($bk['bk_mail_port']) . '"></label>'
+            . '<label>加密方式<select name="bk_mail_encrypt">'
+            . '<option value="ssl"' . ($bk['bk_mail_encrypt'] === 'ssl' ? ' selected' : '') . '>SSL（465）</option>'
+            . '<option value="tls"' . ($bk['bk_mail_encrypt'] === 'tls' ? ' selected' : '') . '>STARTTLS（587）</option>'
+            . '<option value="none"' . ($bk['bk_mail_encrypt'] === 'none' ? ' selected' : '') . '>不加密</option></select></label>'
+            . $plain('bk_mail_user', '邮箱账号') . $secret('bk_mail_pass', '授权码/密码')
+            . $plain('bk_mail_from', '发件人（留空用账号）') . $plain('bk_mail_to', '收件人（多个用逗号隔开）')
+            . '</div><p class="muted">邮箱备份没法自动清理旧邮件，记得定期删。数据库大了附件可能超邮箱上限。</p></div>';
+        echo '<div class="bk-section" data-target="webdav"><h3>WebDAV</h3><div class="form-grid">'
+            . $plain('bk_dav_url', 'WebDAV 地址', 'https://dav.example.com/dav/')
+            . $plain('bk_dav_user', '账号') . $secret('bk_dav_pass', '密码/应用密码')
+            . $plain('bk_dav_dir', '存放目录', 'iptv-backup') . '</div></div>';
+        echo '<div class="bk-section" data-target="local"><p class="muted">只在服务器本地 data/backups/ 留一份，按保留份数清理。服务器硬盘坏了备份也没了，建议至少再配一个远程目标。</p></div>';
+
+        echo '<div class="preset-row"><button class="btn btn-primary morph" type="submit" name="a" value="bk_save">保存设置</button>'
+            . '<button class="btn" type="submit" name="a" value="bk_test">测试连接</button>'
+            . '<button class="btn" type="submit" name="a" value="bk_now">立即备份</button></div>';
+        echo '<p class="muted">密钥不会回显，留空就是不改。「测试连接」用当前填写的内容测，不保存；「立即备份」先保存设置再备份。</p>';
+        echo '</form></section>';
+
+        $trigger = bk_trigger_url($bk);
+        echo '<section class="card rise"><h2>计划任务触发地址</h2>'
+            . '<p class="muted">没人访问时伪定时不会跑。想准时备份，在宝塔「计划任务」里加一个每天执行的 Shell 脚本，内容填下面这行（到期才真正备份，没到期直接返回）：</p>'
+            . '<label class="sub-label">触发地址</label><div class="copy-row"><input readonly value="' . h($trigger) . '" id="bkTrigger"><button class="btn copy-btn" data-copy="bkTrigger" type="button">复制</button></div>'
+            . '<label class="sub-label">宝塔计划任务命令</label><div class="copy-row"><input readonly value="curl -s &quot;' . h($trigger) . '&quot;" id="bkCronCmd"><button class="btn copy-btn" data-copy="bkCronCmd" type="button">复制</button></div>'
+            . '<form method="post" class="inline-form" data-confirm="重置后旧触发地址立即失效，宝塔计划任务里要换新地址。确定重置？">' . csrf_field()
+            . '<input type="hidden" name="a" value="bk_reset_token"><button class="btn btn-danger" type="submit">重置触发令牌</button></form></section>';
+    }
+
+    if ($btab === 'now') {
+        echo '<section class="card rise"><h2>立即备份</h2>'
+            . '<p class="muted">目标：' . h(bk_target_label($bk['bk_target'])) . ' · 内容：' . ($bk['bk_content'] === 'db' ? '仅数据库' : '数据库 + 附件')
+            . ' · 保留 ' . (int)$bk['bk_keep'] . ' 份 · 上次：' . h($statusText) . '</p>';
+        if ($bk['bk_last_msg'] !== '') echo '<p class="muted">' . h($bk['bk_last_msg']) . '</p>';
+        echo '<form method="post">' . csrf_field() . '<button class="btn btn-primary morph" type="submit" name="a" value="bk_now">立即备份一次</button></form>'
+            . '<p class="muted">本地副本始终留一份在 data/backups/，远程上传失败也会保留本地副本。</p></section>';
+        $locals = bk_local_backups();
+        echo '<section class="card rise"><h2>本地备份（' . count($locals) . '）</h2>';
+        if (!$locals) echo '<p class="muted">还没有本地备份。</p>';
+        else {
+            echo '<div class="table-wrap"><table><thead><tr><th>文件名</th><th>大小</th><th>时间</th><th>操作</th></tr></thead><tbody>';
+            foreach ($locals as $f) {
+                echo '<tr><td class="mono">' . h($f['name']) . '</td><td>' . number_format($f['size'] / 1024, 1) . ' KB</td><td>' . date('Y-m-d H:i:s', $f['mtime']) . '</td>'
+                    . '<td class="ops"><a class="btn btn-sm" href="index.php?r=backup_download&name=' . urlencode($f['name']) . '">下载</a>'
+                    . '<a class="btn btn-sm" href="index.php?r=admin&page=backup&tab=restore">去恢复</a></td></tr>';
+            }
+            echo '</tbody></table></div>';
+        }
+        echo '</section>';
+        $logFile = dirname(db_path()) . '/backup.log';
+        $logTail = is_file($logFile) ? array_slice(array_filter(array_map('trim', file($logFile) ?: [])), -20) : [];
+        echo '<section class="card rise"><h2>备份记录</h2>';
+        if (!$logTail) echo '<p class="muted">暂无记录。</p>';
+        else echo '<pre class="log-box">' . h(implode("\n", array_reverse($logTail))) . '</pre>';
+        echo '</section>';
+    }
+
+    if ($btab === 'restore') {
+        echo '<section class="card rise"><h2>恢复备份</h2>'
+            . '<p class="muted">恢复会用备份包里的数据库覆盖当前数据（频道、会员、卡密、设置全部回到备份时）。恢复前会自动把当前数据库备份到 data/backups/，恢复错了还能找回来。备份包里没有会员订阅 token 和备份密钥，恢复后会员要重新复制订阅地址，备份设置要重填。</p>'
+            . '<form method="post" enctype="multipart/form-data" class="form" data-confirm="确定用这个备份包恢复？当前数据会被覆盖（恢复前会自动备份当前库）。">' . csrf_field()
+            . '<input type="hidden" name="a" value="bk_restore_upload">'
+            . '<label>上传备份 zip<input type="file" name="restore_file" accept=".zip,application/zip" required></label>'
+            . '<button class="btn btn-danger" type="submit">上传并恢复</button></form></section>';
+        $locals = bk_local_backups();
+        echo '<section class="card rise"><h2>从本地备份恢复</h2>';
+        if (!$locals) echo '<p class="muted">本地还没有备份，先去「立即备份与记录」备一份。</p>';
+        else {
+            echo '<div class="table-wrap"><table><thead><tr><th>文件名</th><th>大小</th><th>时间</th><th>操作</th></tr></thead><tbody>';
+            foreach ($locals as $f) {
+                echo '<tr><td class="mono">' . h($f['name']) . '</td><td>' . number_format($f['size'] / 1024, 1) . ' KB</td><td>' . date('Y-m-d H:i:s', $f['mtime']) . '</td>'
+                    . '<td class="ops"><form method="post" class="inline" data-confirm="确定恢复到 ' . h($f['name']) . '？当前数据会被覆盖（恢复前会自动备份当前库）。">' . csrf_field()
+                    . '<input type="hidden" name="a" value="bk_restore_local"><input type="hidden" name="local_name" value="' . h($f['name']) . '">'
+                    . '<button class="btn btn-sm btn-danger" type="submit">恢复这份</button></form></td></tr>';
+            }
+            echo '</tbody></table></div>';
+        }
+        echo '</section>';
+    }
+}
+
+if ($page === 'upgrade') {
+    $lastLog = up_last_log();
+    echo '<section class="card rise"><h2>在线升级</h2><ol class="timeline">'
+        . '<li><span class="tl-dot"></span><div><strong>当前版本 v' . APP_VERSION . '</strong><p>'
+        . ($updateInfo ? '发现新版本 v' . h($updateInfo['version']) . ($updateInfo['notes'] ? '：' . h($updateInfo['notes']) : '') : '已是最新版本（每次打开后台自动检测）')
+        . '</p></div></li>'
+        . '<li><span class="tl-dot"></span><div><strong>最近升级记录</strong><p>' . ($lastLog !== '' ? h($lastLog) : '暂无升级记录，升级后日志写入 data/upgrade.log') . '</p></div></li></ol>';
+    if (!class_exists('ZipArchive')) {
+        echo '<p class="status-bad">服务器 PHP 未开启 zip 扩展，无法在线升级。请在宝塔 PHP 设置里安装 zip 扩展，或手动上传覆盖（别覆盖 data/）。</p>';
+    } else {
+        echo '<p class="muted">升级只覆盖程序文件，不动 data/ 里的数据库和备份。升级前自动把旧程序备份到 data/backups/，出问题可手动还原。手动确认才升级，不会自动升。</p>';
+        echo '<h3>远程升级</h3>';
+        if ($updateInfo) {
+            echo '<form method="post" data-confirm="确定升级到 v' . h($updateInfo['version']) . '？旧程序会自动备份。">' . csrf_field()
+                . '<button class="btn btn-primary morph" type="submit" name="a" value="upgrade_remote">升级到 v' . h($updateInfo['version']) . '</button></form>';
+        } else {
+            echo '<form method="post">' . csrf_field()
+                . '<button class="btn" type="submit" name="a" value="upgrade_remote">立即检查新版</button></form>';
+        }
+        echo '<h3>上传升级包</h3><form method="post" enctype="multipart/form-data" class="form" data-confirm="确定用这个压缩包升级？旧程序会自动备份。">' . csrf_field()
+            . '<label>新版 zip（根目录含 index.php，或只含一个源码文件夹）<input type="file" name="upgrade_file" accept=".zip,application/zip" required></label>'
+            . '<button class="btn" type="submit" name="a" value="upgrade_upload">上传并升级</button></form>';
+        echo '<h3>从服务器本地文件升级</h3><p class="muted">浏览器上传被防火墙拦截时用：先用宝塔文件管理把新版 zip 传到站点根目录或 data/，再填文件名。</p>'
+            . '<form method="post" class="form form-inline" data-confirm="确定用服务器上的这个压缩包升级？旧程序会自动备份。">' . csrf_field()
+            . '<label>zip 文件名<input name="local_file" required placeholder="如 iptv-manager-v1.1.0.zip"></label>'
+            . '<button class="btn" type="submit" name="a" value="upgrade_local">从本地文件升级</button></form>';
+    }
+    echo '</section>';
+}

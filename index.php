@@ -1,0 +1,429 @@
+<?php
+require __DIR__ . '/core/app.php';
+require __DIR__ . '/core/backup.php';
+require __DIR__ . '/core/upgrade.php';
+session_boot();
+$siteName = setting('site_name', APP_NAME);
+$r = $_GET['r'] ?? '';
+$page = $_GET['page'] ?? 'dashboard';
+$hasAdmin = (bool)q1("SELECT id FROM admins LIMIT 1");
+
+// ---------- 计划任务触发备份（宝塔计划任务 curl 用，令牌在后台「数据备份」页） ----------
+if ($r === 'backup_cron') {
+    header('Content-Type: text/plain; charset=utf-8');
+    $bk = bk_settings();
+    $token = (string)($_GET['token'] ?? '');
+    if (($bk['bk_token'] ?? '') === '' || !hash_equals($bk['bk_token'], $token)) {
+        http_response_code(403); exit("令牌不对，拒绝执行\n");
+    }
+    if (($bk['bk_enabled'] ?? '0') !== '1') exit("定时备份未启用\n");
+    if (!bk_due($bk) && empty($_GET['force'])) exit("未到备份时间，下次 " . date('Y-m-d H:i:s', bk_next_time($bk) ?? time()) . "\n");
+    [$ok, $msg] = bk_run('cron', $bk);
+    echo ($ok ? '备份成功：' : '备份失败：') . $msg . "\n";
+    exit;
+}
+// 伪定时：有人访问时到期自动备份（响应后执行，不拖慢访问）
+bk_maybe_run();
+
+// ---------- 动作处理（POST） ----------
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    csrf_check();
+    $a = $_POST['a'] ?? '';
+    // 首次创建管理员
+    if ($a === 'setup' && !$hasAdmin) {
+        $u = trim($_POST['username'] ?? ''); $p = $_POST['password'] ?? '';
+        if (mb_strlen($u) < 2 || strlen($p) < 6) { flash('用户名至少 2 位，密码至少 6 位', 'err'); redirect('index.php'); }
+        ex("INSERT INTO admins(username,pass_hash,created_at) VALUES(?,?,?)", [$u, password_hash($p, PASSWORD_DEFAULT), now()]);
+        $_SESSION['admin_id'] = (int)db()->lastInsertId();
+        flash('管理员创建成功'); redirect('index.php?r=admin');
+    }
+    if ($a === 'admin_login') {
+        $u = trim($_POST['username'] ?? ''); $p = $_POST['password'] ?? '';
+        if (login_locked($u)) { flash('失败次数过多，已锁定 10 分钟', 'err'); redirect('index.php?r=login&tab=admin'); }
+        $row = q1("SELECT * FROM admins WHERE username=?", [$u]);
+        if ($row && password_verify($p, $row['pass_hash'])) { login_ok($u); $_SESSION['admin_id'] = (int)$row['id']; session_regenerate_id(true); redirect('index.php?r=admin'); }
+        login_fail($u); flash('用户名或密码不对', 'err'); redirect('index.php?r=login&tab=admin');
+    }
+    if ($a === 'member_login') {
+        $u = trim($_POST['username'] ?? ''); $p = $_POST['password'] ?? '';
+        if (login_locked($u)) { flash('失败次数过多，已锁定 10 分钟', 'err'); redirect('index.php?r=login'); }
+        $row = q1("SELECT * FROM members WHERE username=?", [$u]);
+        if ($row && password_verify($p, $row['pass_hash'])) { login_ok($u); $_SESSION['member_id'] = (int)$row['id']; session_regenerate_id(true); redirect('index.php?r=member'); }
+        login_fail($u); flash('用户名或密码不对', 'err'); redirect('index.php?r=login');
+    }
+    if ($a === 'member_register') {
+        $u = trim($_POST['username'] ?? ''); $p = $_POST['password'] ?? '';
+        if (!preg_match('/^[A-Za-z0-9_\x{4e00}-\x{9fa5}]{2,20}$/u', $u) || strlen($p) < 6) { flash('用户名 2-20 位（字母/数字/中文/下划线），密码至少 6 位', 'err'); redirect('index.php?r=register'); }
+        if (q1("SELECT id FROM members WHERE username=?", [$u])) { flash('这个用户名已被注册', 'err'); redirect('index.php?r=register'); }
+        ex("INSERT INTO members(username,pass_hash,token,created_at) VALUES(?,?,?,?)", [$u, password_hash($p, PASSWORD_DEFAULT), new_token(), now()]);
+        $_SESSION['member_id'] = (int)db()->lastInsertId();
+        flash('注册成功，用卡密兑换开通会员'); redirect('index.php?r=member');
+    }
+    if ($a === 'logout') { unset($_SESSION['admin_id'], $_SESSION['member_id']); redirect('index.php?r=login'); }
+
+    // 会员动作
+    $me = member();
+    if ($me && in_array($a, ['redeem', 'reset_my_token', 'member_password'], true)) {
+        if ($a === 'redeem') {
+            $code = strtoupper(trim($_POST['code'] ?? ''));
+            $card = q1("SELECT * FROM cards WHERE code=?", [$code]);
+            if (!$card) { flash('卡密不存在，检查一下有没有输错', 'err'); redirect('index.php?r=member'); }
+            if ((int)$card['status'] === 1) { flash('这张卡密已经用过了', 'err'); redirect('index.php?r=member'); }
+            if ((int)$card['status'] === 2) { flash('这张卡密已作废', 'err'); redirect('index.php?r=member'); }
+            $base = ($me['expire_at'] && strtotime($me['expire_at']) > time()) ? strtotime($me['expire_at']) : time();
+            $expire = date('Y-m-d H:i:s', $base + (int)$card['days'] * 86400);
+            db()->beginTransaction();
+            ex("UPDATE cards SET status=1, used_by=?, used_at=? WHERE id=? AND status=0", [$me['id'], now(), $card['id']]);
+            ex("UPDATE members SET expire_at=? WHERE id=?", [$expire, $me['id']]);
+            db()->commit();
+            flash('兑换成功，增加 ' . (int)$card['days'] . ' 天，到期时间 ' . $expire);
+            redirect('index.php?r=member');
+        }
+        if ($a === 'reset_my_token') {
+            ex("UPDATE members SET token=? WHERE id=?", [new_token(), $me['id']]);
+            flash('订阅地址已重置，旧地址立即失效，请重新复制新地址到播放器');
+            redirect('index.php?r=member');
+        }
+        if ($a === 'member_password') {
+            if (!password_verify($_POST['old'] ?? '', $me['pass_hash'])) { flash('原密码不对', 'err'); redirect('index.php?r=member'); }
+            if (strlen($_POST['new'] ?? '') < 6) { flash('新密码至少 6 位', 'err'); redirect('index.php?r=member'); }
+            ex("UPDATE members SET pass_hash=? WHERE id=?", [password_hash($_POST['new'], PASSWORD_DEFAULT), $me['id']]);
+            flash('密码已修改'); redirect('index.php?r=member');
+        }
+    }
+
+    // 管理员动作
+    $adm = admin();
+    if ($adm) {
+        $back = 'index.php?r=admin&page=' . $page;
+        switch ($a) {
+            case 'cat_save':
+                $id = (int)($_POST['id'] ?? 0); $name = trim($_POST['name'] ?? '');
+                $sort = (int)($_POST['sort'] ?? 0); $en = isset($_POST['enabled']) ? 1 : 0;
+                if ($name === '') { flash('分类名不能为空', 'err'); break; }
+                if ($id) ex("UPDATE categories SET name=?,sort=?,enabled=? WHERE id=?", [$name, $sort, $en, $id]);
+                else ex("INSERT INTO categories(name,sort,enabled) VALUES(?,?,?)", [$name, $sort, $en]);
+                flash('分类已保存'); break;
+            case 'cat_toggle':
+                $id = (int)$_POST['id']; $c = q1("SELECT enabled FROM categories WHERE id=?", [$id]);
+                if ($c) ex("UPDATE categories SET enabled=? WHERE id=?", [(int)$c['enabled'] ? 0 : 1, $id]);
+                flash('已切换状态'); break;
+            case 'cat_move':
+                $id = (int)$_POST['id']; $dir = ($_POST['dir'] ?? '') === 'up' ? -1 : 1;
+                $all = q("SELECT id,sort FROM categories ORDER BY sort ASC,id ASC");
+                foreach ($all as $i => $row) {
+                    if ((int)$row['id'] === $id) {
+                        $j = $i + $dir;
+                        if (isset($all[$j])) { ex("UPDATE categories SET sort=? WHERE id=?", [$all[$j]['sort'], $id]); ex("UPDATE categories SET sort=? WHERE id=?", [$row['sort'], $all[$j]['id']]); }
+                        break;
+                    }
+                }
+                flash('顺序已调整'); break;
+            case 'cat_delete':
+                $id = (int)$_POST['id']; $mode = $_POST['mode'] ?? 'move';
+                $n = (int)(q1("SELECT COUNT(*) c FROM channels WHERE cat_id=?", [$id])['c'] ?? 0);
+                if ($mode === 'delete') ex("DELETE FROM channels WHERE cat_id=?", [$id]);
+                else ex("UPDATE channels SET cat_id=0 WHERE cat_id=?", [$id]);
+                ex("DELETE FROM categories WHERE id=?", [$id]);
+                flash($mode === 'delete' ? "分类已删除，连带删除 $n 个频道" : "分类已删除，$n 个频道移到未分类");
+                break;
+            case 'ch_save':
+                $id = (int)($_POST['id'] ?? 0);
+                $name = trim($_POST['name'] ?? ''); $url = trim($_POST['url'] ?? '');
+                if ($name === '' || $url === '') { flash('频道名和播放地址必填', 'err'); break; }
+                $vals = [(int)($_POST['cat_id'] ?? 0), $name, $url, trim($_POST['logo'] ?? ''), trim($_POST['ua'] ?? ''), (int)($_POST['sort'] ?? 0), isset($_POST['enabled']) ? 1 : 0];
+                if ($id) ex("UPDATE channels SET cat_id=?,name=?,url=?,logo=?,ua=?,sort=?,enabled=? WHERE id=?", [...$vals, $id]);
+                else ex("INSERT INTO channels(cat_id,name,url,logo,ua,sort,enabled) VALUES(?,?,?,?,?,?,?)", $vals);
+                flash('频道已保存'); $back = 'index.php?r=admin&page=channels'; break;
+            case 'ch_toggle':
+                $id = (int)$_POST['id']; $c = q1("SELECT enabled FROM channels WHERE id=?", [$id]);
+                if ($c) ex("UPDATE channels SET enabled=? WHERE id=?", [(int)$c['enabled'] ? 0 : 1, $id]);
+                flash('已切换状态'); break;
+            case 'ch_delete':
+                ex("DELETE FROM channels WHERE id=?", [(int)$_POST['id']]); flash('频道已删除'); break;
+            case 'ch_batch_delete':
+                $ids = array_filter(array_map('intval', $_POST['ids'] ?? []));
+                if ($ids) ex("DELETE FROM channels WHERE id IN (" . implode(',', $ids) . ")");
+                flash('已批量删除 ' . count($ids) . ' 个频道'); break;
+            case 'import':
+                [$items, $skipped] = parse_playlist($_POST['text'] ?? '');
+                $dedupe = isset($_POST['dedupe']);
+                $ok = 0; $dup = 0;
+                db()->beginTransaction();
+                foreach ($items as $it) {
+                    $catId = 0;
+                    if ($it['cat'] !== '' && $it['cat'] !== '未分类') {
+                        $c = q1("SELECT id FROM categories WHERE name=?", [$it['cat']]);
+                        if (!$c) { $mx = (int)(q1("SELECT COALESCE(MAX(sort),0) m FROM categories")['m'] ?? 0); ex("INSERT INTO categories(name,sort,enabled) VALUES(?,?,1)", [$it['cat'], $mx + 10]); $catId = (int)db()->lastInsertId(); }
+                        else $catId = (int)$c['id'];
+                    }
+                    if ($dedupe && q1("SELECT id FROM channels WHERE url=?", [$it['url']])) { $dup++; continue; }
+                    $mx = (int)(q1("SELECT COALESCE(MAX(sort),0) m FROM channels WHERE cat_id=?", [$catId])['m'] ?? 0);
+                    ex("INSERT INTO channels(cat_id,name,url,logo,ua,sort,enabled) VALUES(?,?,?,?,?,?,1)", [$catId, $it['name'], $it['url'], $it['logo'], $it['ua'], $mx + 10]);
+                    $ok++;
+                }
+                db()->commit();
+                flash("导入完成：成功 $ok 个，跳过 $skipped 行" . ($dup ? "，重复地址跳过 $dup 个" : ''));
+                $back = 'index.php?r=admin&page=channels'; break;
+            case 'settings_save':
+                set_setting('site_name', trim($_POST['site_name'] ?? '') ?: APP_NAME);
+                set_setting('global_ua', trim($_POST['global_ua'] ?? ''));
+                flash('设置已保存'); break;
+            case 'admin_password':
+                if (!password_verify($_POST['old'] ?? '', $adm['pass_hash'])) { flash('原密码不对', 'err'); break; }
+                if (strlen($_POST['new'] ?? '') < 6) { flash('新密码至少 6 位', 'err'); break; }
+                ex("UPDATE admins SET pass_hash=? WHERE id=?", [password_hash($_POST['new'], PASSWORD_DEFAULT), $adm['id']]);
+                flash('管理员密码已修改'); break;
+            case 'member_toggle':
+                $id = (int)$_POST['id']; $m = q1("SELECT status FROM members WHERE id=?", [$id]);
+                if ($m) ex("UPDATE members SET status=? WHERE id=?", [(int)$m['status'] ? 0 : 1, $id]);
+                flash('会员状态已切换'); break;
+            case 'member_add_days':
+                $id = (int)$_POST['id']; $days = (int)($_POST['days'] ?? 0); $m = q1("SELECT expire_at FROM members WHERE id=?", [$id]);
+                if ($m && $days !== 0) {
+                    $base = ($m['expire_at'] && strtotime($m['expire_at']) > time()) ? strtotime($m['expire_at']) : time();
+                    ex("UPDATE members SET expire_at=? WHERE id=?", [date('Y-m-d H:i:s', $base + $days * 86400), $id]);
+                    flash("已调整 $days 天");
+                }
+                break;
+            case 'member_reset_token':
+                ex("UPDATE members SET token=? WHERE id=?", [new_token(), (int)$_POST['id']]);
+                flash('该会员订阅地址已重置，旧地址失效'); break;
+            case 'member_delete':
+                ex("DELETE FROM members WHERE id=?", [(int)$_POST['id']]); flash('会员已删除'); break;
+            case 'cards_gen':
+                $count = max(1, min(1000, (int)($_POST['count'] ?? 1)));
+                $days = max(1, (int)($_POST['days'] ?? 30));
+                $note = trim($_POST['note'] ?? '');
+                $batch = date('YmdHis');
+                $made = 0; $tries = 0;
+                db()->beginTransaction();
+                while ($made < $count && $tries < $count * 20) {
+                    $tries++;
+                    try { ex("INSERT INTO cards(code,days,batch,note,created_at) VALUES(?,?,?,?,?)", [gen_card_code(), $days, $batch, $note, now()]); $made++; }
+                    catch (PDOException $e) { /* 卡号撞了重试 */ }
+                }
+                db()->commit();
+                flash("已生成 {$made} 张卡密（每张 {$days} 天，批次 {$batch}）");
+                $back = 'index.php?r=admin&page=cards&batch=' . $batch; break;
+            case 'card_void':
+                ex("UPDATE cards SET status=2 WHERE id=? AND status=0", [(int)$_POST['id']]); flash('卡密已作废'); break;
+            case 'bk_save':
+            case 'bk_test':
+            case 'bk_now':
+                $back = 'index.php?r=admin&page=backup';
+                // 立即备份页的按钮不带设置表单时，直接用已保存的设置
+                $bk = isset($_POST['bk_target']) ? bk_apply_form($a !== 'bk_test') : bk_settings();
+                if ($a === 'bk_test') {
+                    [$ok, $msg] = bk_test_target($bk);
+                    flash($msg, $ok ? 'ok' : 'err');
+                } elseif ($a === 'bk_now') {
+                    [$ok, $msg] = bk_run('manual', $bk);
+                    flash($msg, $ok ? 'ok' : 'err');
+                    $back .= '&tab=now';
+                } else {
+                    $missing = bk_required($bk);
+                    if ($bk['bk_enabled'] === '1' && $missing) {
+                        set_setting('bk_enabled', '0');
+                        flash('设置已保存，但' . bk_target_label($bk['bk_target']) . '还缺：' . implode('、', $missing) . '，定时备份未启用', 'err');
+                    } else {
+                        flash('备份设置已保存' . ($bk['bk_enabled'] === '1' ? '，定时备份已启用（' . bk_target_label($bk['bk_target']) . '）' : '（定时备份未启用）'));
+                    }
+                }
+                break;
+            case 'bk_reset_token':
+                set_setting('bk_token', bin2hex(random_bytes(16)));
+                flash('计划任务触发令牌已重置，旧地址立即失效，记得更新宝塔计划任务里的地址');
+                $back = 'index.php?r=admin&page=backup';
+                break;
+            case 'bk_restore_upload':
+                $back = 'index.php?r=admin&page=backup&tab=restore';
+                if (empty($_FILES['restore_file']['tmp_name']) || !is_uploaded_file($_FILES['restore_file']['tmp_name'])) {
+                    flash('没有收到备份文件', 'err');
+                } else {
+                    [$ok, $msg] = bk_restore_from_zip($_FILES['restore_file']['tmp_name']);
+                    flash($msg, $ok ? 'ok' : 'err');
+                }
+                break;
+            case 'bk_restore_local':
+                $back = 'index.php?r=admin&page=backup&tab=restore';
+                $name = basename((string)($_POST['local_name'] ?? ''));
+                $valid = array_column(bk_local_backups(), 'name');
+                if (!in_array($name, $valid, true)) {
+                    flash('本地备份不存在', 'err');
+                } else {
+                    [$ok, $msg] = bk_restore_from_zip(dirname(db_path()) . '/backups/' . $name);
+                    flash($msg, $ok ? 'ok' : 'err');
+                }
+                break;
+            case 'upgrade_remote':
+                [$ok, $msg] = up_remote_upgrade();
+                flash($msg, $ok ? 'ok' : 'err');
+                $back = 'index.php?r=admin&page=upgrade';
+                break;
+            case 'upgrade_upload':
+                [$ok, $msg] = up_upload();
+                flash($msg, $ok ? 'ok' : 'err');
+                $back = 'index.php?r=admin&page=upgrade';
+                break;
+            case 'upgrade_local':
+                [$ok, $msg] = up_local((string)($_POST['local_file'] ?? ''));
+                flash($msg, $ok ? 'ok' : 'err');
+                $back = 'index.php?r=admin&page=upgrade';
+                break;
+        }
+        redirect($back);
+    }
+    redirect('index.php?r=login');
+}
+
+// ---------- 导出（GET，管理员） ----------
+if ($r === 'export' && admin()) {
+    $type = ($_GET['type'] ?? 'm3u') === 'txt' ? 'txt' : 'm3u';
+    header('Content-Type: text/plain; charset=utf-8');
+    header('Content-Disposition: attachment; filename="iptv.' . $type . '"');
+    echo build_playlist($type, false);
+    exit;
+}
+if ($r === 'backup_download' && admin()) {
+    $name = basename((string)($_GET['name'] ?? ''));
+    $valid = array_column(bk_local_backups(), 'name');
+    if (!in_array($name, $valid, true)) { http_response_code(404); exit('备份不存在'); }
+    $path = dirname(db_path()) . '/backups/' . $name;
+    header('Content-Type: application/zip');
+    header('Content-Disposition: attachment; filename="' . $name . '"');
+    header('Content-Length: ' . filesize($path));
+    readfile($path);
+    exit;
+}
+if ($r === 'export_cards' && admin()) {
+    $rows = q("SELECT code,days FROM cards WHERE status=0 ORDER BY id ASC");
+    header('Content-Type: text/plain; charset=utf-8');
+    header('Content-Disposition: attachment; filename="cards-unused.txt"');
+    foreach ($rows as $row) echo $row['code'] . '  ' . $row['days'] . "天\n";
+    exit;
+}
+
+function layout_head(string $title): void {
+    global $siteName;
+    $v = @filemtime(__DIR__ . '/assets/style.css') ?: APP_VERSION;
+    echo '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">';
+    echo '<title>' . h($title) . ' - ' . h($siteName) . '</title><link rel="stylesheet" href="assets/style.css?v=' . $v . '"></head><body>';
+    $f = take_flash();
+    if ($f) echo '<div class="toast ' . ($f[1] === 'err' ? 'toast-err' : '') . '" id="toast">' . h($f[0]) . '</div>';
+}
+function layout_foot(): void {
+    $v = @filemtime(__DIR__ . '/assets/app.js') ?: APP_VERSION;
+    echo '<script src="assets/app.js?v=' . $v . '"></script></body></html>';
+}
+function sub_url(string $token, string $type): string {
+    $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+    $dir = rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/'), '/');
+    return $scheme . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . $dir . '/sub.php?token=' . $token . '&type=' . $type;
+}
+
+// ---------- 页面 ----------
+if (!$hasAdmin) {
+    layout_head('首次设置');
+    echo '<div class="auth-wrap"><div class="auth-card rise"><h1>' . h($siteName) . '</h1><p class="muted">首次访问，先创建管理员账号</p>';
+    echo '<form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="setup">';
+    echo '<label>管理员用户名<input name="username" required autocomplete="username"></label>';
+    echo '<label>密码（至少 6 位）<input type="password" name="password" required autocomplete="new-password"></label>';
+    echo '<button class="btn btn-primary morph" type="submit">创建管理员</button></form>';
+    echo '<p class="foot">v' . APP_VERSION . '</p></div></div>';
+    layout_foot(); exit;
+}
+
+if ($r === 'login' || $r === 'register' || $r === '') {
+    if ($r === '' && admin()) redirect('index.php?r=admin');
+    if ($r === '' && member()) redirect('index.php?r=member');
+    $tab = $_GET['tab'] ?? 'member';
+    layout_head($r === 'register' ? '注册' : '登录');
+    echo '<div class="auth-wrap"><div class="auth-card rise"><h1>' . h($siteName) . '</h1>';
+    if ($r === 'register') {
+        echo '<p class="muted">注册会员账号，之后用卡密兑换开通</p><form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="member_register">';
+        echo '<label>用户名<input name="username" required autocomplete="username"></label>';
+        echo '<label>密码（至少 6 位）<input type="password" name="password" required autocomplete="new-password"></label>';
+        echo '<button class="btn btn-primary morph" type="submit">注册</button></form>';
+        echo '<p class="muted center">已有账号？<a href="index.php?r=login">去登录</a></p>';
+    } else {
+        echo '<div class="tabs" id="loginTabs"><span class="glider"></span>';
+        echo '<a class="tab' . ($tab === 'member' ? ' active' : '') . '" href="index.php?r=login&tab=member">会员登录</a>';
+        echo '<a class="tab' . ($tab === 'admin' ? ' active' : '') . '" href="index.php?r=login&tab=admin">管理员登录</a></div>';
+        echo '<form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="' . ($tab === 'admin' ? 'admin_login' : 'member_login') . '">';
+        echo '<label>用户名<input name="username" required autocomplete="username"></label>';
+        echo '<label>密码<input type="password" name="password" required autocomplete="current-password"></label>';
+        echo '<button class="btn btn-primary morph" type="submit">登录</button></form>';
+        if ($tab !== 'admin') echo '<p class="muted center">还没有账号？<a href="index.php?r=register">注册会员</a></p>';
+    }
+    echo '<p class="foot">v' . APP_VERSION . '</p></div></div>';
+    layout_foot(); exit;
+}
+
+if ($r === 'member') {
+    $me = member();
+    if (!$me) redirect('index.php?r=login');
+    layout_head('会员中心');
+    $valid = member_valid($me);
+    echo '<div class="member-wrap"><header class="member-head rise"><div><h1>' . h($siteName) . '</h1><p class="muted">会员中心 · ' . h($me['username']) . '</p></div>';
+    echo '<form method="post">' . csrf_field() . '<input type="hidden" name="a" value="logout"><button class="btn" type="submit">退出</button></form></header>';
+    echo '<section class="card rise"><h2>会员状态</h2>';
+    if ((int)$me['status'] !== 1) echo '<p class="status-bad">账号已被禁用，订阅暂停</p>';
+    elseif ($valid) echo '<p class="status-ok">有效 · 到期 ' . h($me['expire_at']) . ' · 剩余 ' . days_left($me) . ' 天</p>';
+    else echo '<p class="status-bad">未开通或已到期' . ($me['expire_at'] ? '（' . h($me['expire_at']) . '）' : '') . '，兑换卡密后开通</p>';
+    echo '<p class="muted">订阅拉取 ' . (int)$me['sub_count'] . ' 次' . ($me['last_sub_at'] ? ' · 最后拉取 ' . h($me['last_sub_at']) . '（' . h($me['last_sub_ip']) . '）' : '') . '</p></section>';
+    echo '<section class="card rise"><h2>我的订阅地址</h2><p class="muted">把地址填到播放器的订阅/直播源里。地址带你的专属 token，不要发给别人。</p>';
+    foreach (['m3u', 'txt'] as $t) {
+        $u = sub_url($me['token'], $t);
+        echo '<label class="sub-label">' . strtoupper($t) . ' 订阅</label><div class="copy-row"><input readonly value="' . h($u) . '" id="sub-' . $t . '"><button class="btn copy-btn" data-copy="sub-' . $t . '" type="button">复制</button></div>';
+    }
+    echo '<form method="post" class="inline-form" data-confirm="重置后旧订阅地址立即失效，播放器里要换新地址。确定重置？">' . csrf_field() . '<input type="hidden" name="a" value="reset_my_token"><button class="btn btn-danger" type="submit">重置订阅地址</button></form></section>';
+    echo '<section class="card rise"><h2>卡密兑换</h2><form method="post" class="copy-row">' . csrf_field() . '<input type="hidden" name="a" value="redeem">';
+    echo '<input name="code" placeholder="XXXX-XXXX-XXXX-XXXX" required autocomplete="off"><button class="btn btn-primary morph" type="submit">兑换</button></form>';
+    echo '<p class="muted">兑换后从当前到期时间顺延，已过期从今天算。</p></section>';
+    echo '<section class="card rise"><h2>修改密码</h2><form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="member_password">';
+    echo '<label>原密码<input type="password" name="old" required autocomplete="current-password"></label>';
+    echo '<label>新密码<input type="password" name="new" required autocomplete="new-password"></label>';
+    echo '<button class="btn morph" type="submit">修改密码</button></form></section>';
+    echo '<p class="foot">v' . APP_VERSION . '</p></div>';
+    layout_foot(); exit;
+}
+
+if ($r === 'admin') {
+    $adm = admin();
+    if (!$adm) redirect('index.php?r=login&tab=admin');
+    $menu = [
+        '概览' => [['dashboard', '总览']],
+        '频道' => [['categories', '分类管理'], ['channels', '频道列表'], ['import', '批量导入']],
+        '会员' => [['members', '会员管理'], ['cards', '卡密管理']],
+        '系统' => [['settings', '设置'], ['backup', '数据备份'], ['upgrade', '在线升级'], ['password', '修改密码']],
+    ];
+    $titles = ['dashboard' => '总览', 'categories' => '分类管理', 'channels' => '频道列表', 'import' => '批量导入', 'members' => '会员管理', 'cards' => '卡密管理', 'settings' => '设置', 'backup' => '数据备份', 'upgrade' => '在线升级', 'password' => '修改密码'];
+    if (!isset($titles[$page])) $page = 'dashboard';
+    $updateInfo = up_check_update(); // 每次打开后台自动检测新版
+    layout_head($titles[$page]);
+    echo '<div class="admin"><aside class="sidebar" id="sidebar"><div class="brand">' . h($siteName) . '<span>v' . APP_VERSION . '</span></div><nav class="side-nav" id="sideNav"><span class="glider"></span>';
+    foreach ($menu as $group => $items) {
+        echo '<div class="nav-group">' . h($group) . '</div>';
+        foreach ($items as [$key, $label]) {
+            echo '<a class="nav-item' . ($page === $key ? ' active' : '') . '" href="index.php?r=admin&page=' . $key . '">' . $label;
+            if ($key === 'upgrade' && $updateInfo) echo '<em class="update-badge">v' . h($updateInfo['version']) . '</em>';
+            echo '</a>';
+        }
+    }
+    echo '</nav><div class="side-foot">' . h($adm['username']) . '</div></aside>';
+    echo '<main class="main"><header class="topbar"><button class="btn btn-icon" id="collapseBtn" type="button" title="收起/展开侧栏">☰</button>';
+    echo '<div class="crumb">后台 / <strong>' . $titles[$page] . '</strong></div>';
+    echo '<form class="top-search" method="get"><input type="hidden" name="r" value="admin"><input type="hidden" name="page" value="channels"><input name="q" placeholder="搜频道名…" value="' . h($_GET['q'] ?? '') . '"></form>';
+    echo '<form method="post">' . csrf_field() . '<input type="hidden" name="a" value="logout"><button class="btn" type="submit">退出</button></form></header>';
+    echo '<div class="content">';
+    if ($updateInfo && $page !== 'upgrade') {
+        echo '<div class="update-banner">发现新版本 v' . h($updateInfo['version']) . '（当前 v' . APP_VERSION . '）'
+            . ($updateInfo['notes'] ? '：' . h($updateInfo['notes']) : '')
+            . ' <a href="index.php?r=admin&page=upgrade">去升级 →</a></div>';
+    }
+    require __DIR__ . '/core/admin_pages.php';
+    echo '</div><p class="foot">IPTV 管理系统 v' . APP_VERSION . '</p></main></div>';
+    layout_foot(); exit;
+}
+redirect('index.php?r=login');

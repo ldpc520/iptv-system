@@ -1,0 +1,154 @@
+// IPTV 管理系统 v1.1.0 前端：流体高亮、形变提交、长按删除、复制、toast
+(function () {
+  // toast 自动消失
+  var toast = document.getElementById('toast');
+  if (toast) setTimeout(function () { toast.style.opacity = '0'; setTimeout(function () { toast.remove(); }, 350); }, 3600);
+
+  // 流体高亮（rect 定位，hover 跟随，离开回 active）
+  function glider(container, itemSel) {
+    if (!container) return;
+    var g = container.querySelector('.glider');
+    if (!g) return;
+    var items = Array.prototype.slice.call(container.querySelectorAll(itemSel));
+    function move(el) {
+      if (!el) { g.style.opacity = '0'; return; }
+      var cr = container.getBoundingClientRect(), r = el.getBoundingClientRect();
+      g.style.width = r.width + 'px';
+      g.style.height = r.height + 'px';
+      g.style.transform = 'translate(' + (r.left - cr.left) + 'px,' + (r.top - cr.top) + 'px)';
+      g.style.opacity = '1';
+    }
+    function active() { return container.querySelector(itemSel + '.active'); }
+    container.classList.add('has-glider');
+    requestAnimationFrame(function () { move(active()); });
+    items.forEach(function (el) {
+      el.addEventListener('mouseenter', function () { move(el); container.classList.toggle('glider-away', el !== active()); });
+      el.addEventListener('focus', function () { move(el); });
+    });
+    container.addEventListener('mouseleave', function () { move(active()); container.classList.remove('glider-away'); });
+    window.addEventListener('resize', function () { move(active()); });
+  }
+  glider(document.getElementById('sideNav'), '.nav-item');
+  glider(document.getElementById('loginTabs'), '.tab');
+
+  // 侧栏收起（桌面收起 / 手机抽屉）
+  var btn = document.getElementById('collapseBtn');
+  if (btn) btn.addEventListener('click', function () {
+    if (window.innerWidth <= 820) document.body.classList.toggle('sb-open');
+    else document.body.classList.toggle('sb-collapsed');
+    setTimeout(function () { window.dispatchEvent(new Event('resize')); }, 320);
+  });
+
+  // 形变提交：点击后按钮变「处理中…」防重复提交
+  document.querySelectorAll('form').forEach(function (f) {
+    f.addEventListener('submit', function (e) {
+      var confirmText = f.getAttribute('data-confirm');
+      if (confirmText && !window.confirm(confirmText)) { e.preventDefault(); return; }
+      var b = f.querySelector('button.morph[type="submit"], button.morph:not([type])');
+      if (b && !b.disabled) { b.dataset.label = b.textContent; b.textContent = '处理中…'; b.disabled = true; }
+    });
+  });
+
+  // 复制
+  function copyText(text, el) {
+    function done() { if (el) { var old = el.textContent; el.textContent = '已复制 ✓'; setTimeout(function () { el.textContent = old; }, 1600); } }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, function () { fallback(); });
+    else fallback();
+    function fallback() {
+      var ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta);
+      ta.select(); try { document.execCommand('copy'); } catch (e) {} ta.remove(); done();
+    }
+  }
+  document.querySelectorAll('.copy-btn').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var input = document.getElementById(b.dataset.copy);
+      if (input) copyText(input.value, b);
+    });
+  });
+  document.querySelectorAll('.copy-text').forEach(function (b) {
+    b.addEventListener('click', function () { copyText(b.dataset.text, b); });
+  });
+
+  // UA 预设一键填
+  document.querySelectorAll('.preset-ua').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var input = document.getElementById('globalUa');
+      if (input) { input.value = b.dataset.ua; input.focus(); }
+    });
+  });
+
+  // 频道全选
+  var checkAll = document.getElementById('checkAll');
+  if (checkAll) checkAll.addEventListener('change', function () {
+    document.querySelectorAll('.row-check').forEach(function (c) { c.checked = checkAll.checked; });
+  });
+
+  // 频道启用开关（果冻开关即时提交）
+  document.querySelectorAll('[data-toggle-channel]').forEach(function (sw) {
+    sw.addEventListener('change', function () {
+      var f = document.getElementById('chActionForm');
+      document.getElementById('chActionA').value = 'ch_toggle';
+      document.getElementById('chActionId').value = sw.dataset.toggleChannel;
+      f.submit();
+    });
+  });
+
+  // 长按确认删除（按满 0.9 秒执行，松手取消）
+  document.querySelectorAll('.hold-btn').forEach(function (b) {
+    var fill = document.createElement('span'); fill.className = 'hold-fill'; b.appendChild(fill);
+    var timer = null, start = 0, raf = null;
+    function cancel() {
+      if (timer) clearTimeout(timer); if (raf) cancelAnimationFrame(raf);
+      timer = null; fill.style.transform = 'scaleX(0)';
+    }
+    function tick() {
+      var p = Math.min(1, (Date.now() - start) / 900);
+      fill.style.transform = 'scaleX(' + p + ')';
+      if (p < 1) raf = requestAnimationFrame(tick);
+    }
+    function begin(e) {
+      e.preventDefault(); start = Date.now(); tick();
+      timer = setTimeout(function () {
+        cancel();
+        var f = document.getElementById('chActionForm');
+        document.getElementById('chActionA').value = b.dataset.holdAction;
+        document.getElementById('chActionId').value = b.dataset.holdId;
+        f.submit();
+      }, 900);
+    }
+    b.addEventListener('pointerdown', begin);
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach(function (ev) { b.addEventListener(ev, cancel); });
+  });
+})();
+// v1.1.0：备份页 TAB 流体高亮 + 备份目标分区切换
+(function () {
+  document.querySelectorAll('[data-glider]').forEach(function (c) {
+    var g = c.querySelector('.glider'); if (!g) return;
+    var items = Array.prototype.slice.call(c.querySelectorAll('.tab'));
+    function move(el) {
+      if (!el) { g.style.opacity = '0'; return; }
+      var cr = c.getBoundingClientRect(), r = el.getBoundingClientRect();
+      g.style.width = r.width + 'px'; g.style.height = r.height + 'px';
+      g.style.transform = 'translate(' + (r.left - cr.left) + 'px,' + (r.top - cr.top) + 'px)';
+      g.style.opacity = '1';
+    }
+    function active() { return c.querySelector('.tab.active'); }
+    c.classList.add('has-glider');
+    requestAnimationFrame(function () { move(active()); });
+    items.forEach(function (el) {
+      el.addEventListener('mouseenter', function () { move(el); });
+      el.addEventListener('focus', function () { move(el); });
+    });
+    c.addEventListener('mouseleave', function () { move(active()); });
+    window.addEventListener('resize', function () { move(active()); });
+  });
+  var target = document.getElementById('bkTarget');
+  if (target) {
+    var show = function () {
+      document.querySelectorAll('.bk-section').forEach(function (s) {
+        s.style.display = s.dataset.target === target.value ? '' : 'none';
+      });
+    };
+    target.addEventListener('change', show); show();
+  }
+})();
