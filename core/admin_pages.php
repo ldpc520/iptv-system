@@ -381,7 +381,7 @@ if ($page === 'backup') {
             . '<p class="muted">目标：' . h(bk_target_label($bk['bk_target'])) . ' · 内容：' . ($bk['bk_content'] === 'db' ? '仅数据库' : '数据库 + 附件')
             . ' · 保留 ' . (int)$bk['bk_keep'] . ' 份 · 上次：' . h($statusText) . '</p>';
         if ($bk['bk_last_msg'] !== '') echo '<p class="muted">' . h($bk['bk_last_msg']) . '</p>';
-        echo '<form method="post">' . csrf_field() . '<button class="btn btn-primary morph" type="submit" name="a" value="bk_now">立即备份一次</button></form>'
+        echo '<form method="post">' . csrf_field() . '<input type="hidden" name="a" value="bk_now"><button class="btn btn-primary morph" type="submit">立即备份一次</button></form>'
             . '<p class="muted">本地副本始终留一份在 data/backups/，远程上传失败也会保留本地副本。</p></section>';
         $locals = bk_local_backups();
         echo '<section class="card rise"><h2>本地备份（' . count($locals) . '）</h2>';
@@ -442,18 +442,20 @@ if ($page === 'upgrade') {
         echo '<h3>远程升级</h3>';
         if ($updateInfo) {
             echo '<form method="post" data-confirm="确定升级到 v' . h($updateInfo['version']) . '？旧程序会自动备份。">' . csrf_field()
-                . '<button class="btn btn-primary morph" type="submit" name="a" value="upgrade_remote">升级到 v' . h($updateInfo['version']) . '</button></form>';
+                . '<input type="hidden" name="a" value="upgrade_remote">'
+                . '<button class="btn btn-primary morph" type="submit">升级到 v' . h($updateInfo['version']) . '</button></form>';
         } else {
             echo '<form method="post">' . csrf_field()
-                . '<button class="btn" type="submit" name="a" value="upgrade_remote">立即检查新版</button></form>';
+                . '<input type="hidden" name="a" value="upgrade_remote">'
+                . '<button class="btn" type="submit">立即检查新版</button></form>';
         }
         echo '<h3>上传升级包</h3><form method="post" enctype="multipart/form-data" class="form" data-confirm="确定用这个压缩包升级？旧程序会自动备份。">' . csrf_field()
             . '<label>新版 zip（根目录含 index.php，或只含一个源码文件夹）<input type="file" name="upgrade_file" accept=".zip,application/zip" required></label>'
-            . '<button class="btn" type="submit" name="a" value="upgrade_upload">上传并升级</button></form>';
+            . '<input type="hidden" name="a" value="upgrade_upload"><button class="btn" type="submit">上传并升级</button></form>';
         echo '<h3>从服务器本地文件升级</h3><p class="muted">浏览器上传被防火墙拦截时用：先用宝塔文件管理把新版 zip 传到站点根目录或 data/，再填文件名。</p>'
             . '<form method="post" class="form form-inline" data-confirm="确定用服务器上的这个压缩包升级？旧程序会自动备份。">' . csrf_field()
             . '<label>zip 文件名<input name="local_file" required placeholder="如 iptv-manager-v1.1.2.zip"></label>'
-            . '<button class="btn" type="submit" name="a" value="upgrade_local">从本地文件升级</button></form>';
+            . '<input type="hidden" name="a" value="upgrade_local"><button class="btn" type="submit">从本地文件升级</button></form>';
     }
     echo '</section>';
 }

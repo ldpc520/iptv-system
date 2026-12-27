@@ -2,7 +2,11 @@
 (function () {
   // toast 自动消失
   var toast = document.getElementById('toast');
-  if (toast) setTimeout(function () { toast.style.opacity = '0'; setTimeout(function () { toast.remove(); }, 350); }, 3600);
+  // 错误提示不自动消失（升级失败原因要看得清），点一下关闭；成功提示 3.6 秒后消失
+  if (toast && toast.classList.contains('toast-err')) {
+    toast.title = '点击关闭';
+    toast.addEventListener('click', function () { toast.remove(); });
+  } else if (toast) setTimeout(function () { toast.style.opacity = '0'; setTimeout(function () { toast.remove(); }, 350); }, 3600);
 
   // 流体高亮（rect 定位，hover 跟随，离开回 active）
   function glider(container, itemSel) {
@@ -47,7 +51,17 @@
       var confirmText = f.getAttribute('data-confirm');
       if (confirmText && !window.confirm(confirmText)) { e.preventDefault(); return; }
       var b = f.querySelector('button.morph[type="submit"], button.morph:not([type])');
-      if (b && !b.disabled) { b.dataset.label = b.textContent; b.textContent = '处理中…'; b.disabled = true; }
+      if (b && !b.disabled) {
+        // 关键：带 name/value 的提交按钮一旦 disabled，浏览器就不会把它的值放进 POST
+        // （升级按钮的 a=upgrade_remote 就是这样丢的，点了闪回无提示）。
+        // 禁用前先塞一个同名 hidden 字段把动作值保住。
+        if (b.name && !f.querySelector('input[type="hidden"][name="' + b.name + '"]')) {
+          var hid = document.createElement('input');
+          hid.type = 'hidden'; hid.name = b.name; hid.value = b.value;
+          f.appendChild(hid);
+        }
+        b.dataset.label = b.textContent; b.textContent = '处理中…'; b.disabled = true;
+      }
     });
   });
 

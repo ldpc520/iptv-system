@@ -409,6 +409,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 flash($msg, $ok ? 'ok' : 'err');
                 $back = 'index.php?r=admin&page=upgrade';
                 break;
+            default:
+                // 动作值没传到（如旧版形变按钮禁用后 name/value 丢失）时明确报错，不许闪回无提示
+                up_log('失败：收到无法识别的操作（a=' . ($a !== '' ? $a : '空') . '），未执行任何动作');
+                flash('操作没有执行：提交的动作无法识别（a=' . ($a !== '' ? $a : '空') . '）。请刷新页面重试；若是升级按钮反复如此，请改用「上传升级包」升级一次到新版修复', 'err');
+                break;
         }
         redirect($back);
     }
