@@ -1,5 +1,5 @@
 {
-  "version": "1.1.2",
+  "version": "1.2.0",
   "url": "https://gh-proxy.com/https://github.com/ldpc520/iptv-system/archive/refs/heads/main.zip",
-  "notes": "登录页改版（登录/注册标签切换）、手机自适应逐页复查修复、加上开发者署名"
+  "notes": "防白嫖审计修复：源地址保护（订阅每条频道带token走本站代理，真实源不下发）、兑换竞态/爆破限流、IP上限、数据库暴露自检"
 }

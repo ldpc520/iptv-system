@@ -26,7 +26,7 @@ function bk_defaults(): array
 function bk_secret_keys(): array
 {
     return ['bk_r2_access_key_id', 'bk_r2_secret', 'bk_oss_access_key_id', 'bk_oss_secret',
-        'bk_cos_secret_id', 'bk_cos_secret_key', 'bk_mail_pass', 'bk_dav_pass', 'bk_token'];
+        'bk_cos_secret_id', 'bk_cos_secret_key', 'bk_mail_pass', 'bk_dav_pass', 'bk_token', 'server_secret'];
 }
 
 function bk_settings(): array
@@ -515,7 +515,7 @@ function bk_send_mail(array $s, string $zipPath, string $fileName): array
         'Content-Type: multipart/mixed; boundary="' . $boundary . '"',
     ];
     $bodyText = "这是 IPTV 管理系统自动备份，附件为 {$fileName}。\r\n"
-        . "恢复：在后台「数据备份」上传该压缩包恢复；或解压后把 iptv.db 覆盖到站点 data/iptv.db，attachments/（如有）覆盖到站点 data/attachments/ 目录。\r\n"
+        . "恢复：在后台「数据备份」上传该压缩包恢复；或解压后把 iptv.db 覆盖到站点 data/iptv.db.php，attachments/（如有）覆盖到站点 data/attachments/ 目录。\r\n"
         . "备份包内的数据库已清除备份密钥、触发令牌与会员订阅 token，恢复后会员订阅地址会重新生成（旧订阅地址失效），请到后台重新填写备份配置。\r\n";
     $mail = implode("\r\n", $headers) . "\r\n\r\n"
         . "--$boundary\r\nContent-Type: text/plain; charset=UTF-8\r\n"

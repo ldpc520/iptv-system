@@ -13,6 +13,14 @@ if ($page === 'dashboard') {
         echo '<div class="stat card rise"><div class="stat-num">' . $n . '</div><div class="muted">' . h($label) . '</div></div>';
     }
     echo '</div>';
+    $exposure = data_exposure_status();
+    if ($exposure === 'exposed') {
+        echo '<section class="card rise"><h2 class="status-bad">安全警告：数据库可被直接下载</h2>'
+            . '<p>实测 <span class="mono">/data/iptv.db</span> 能从公网下走，里面有会员 token、卡密和密码哈希，必须立刻挡住。'
+            . '宝塔 Nginx 站点在配置文件里加：<span class="mono">location ^~ /data/ { deny all; }</span> 后重载；Apache 已自带 data/.htaccess。</p></section>';
+    } elseif ($exposure === 'safe') {
+        echo '<p class="muted">安全自检：data/ 数据库直下载已被挡住。</p>';
+    }
     $rows = q("SELECT c.name, COUNT(ch.id) n FROM categories c LEFT JOIN channels ch ON ch.cat_id=c.id GROUP BY c.id ORDER BY c.sort,c.id");
     $uncat = (int)q1("SELECT COUNT(*) c FROM channels WHERE cat_id=0")['c'];
     if ($uncat > 0) $rows[] = ['name' => '未分类', 'n' => $uncat];
@@ -64,6 +72,7 @@ if ($page === 'channels') {
     echo '<label class="wide">播放地址<input name="url" required value="' . h($edit['url'] ?? '') . '" placeholder="https://…/index.m3u8"></label>';
     echo '<label>台标 logo（可选）<input name="logo" value="' . h($edit['logo'] ?? '') . '" placeholder="https://…/logo.png"></label>';
     echo '<label>频道 UA（可选，覆盖全局）<input name="ua" value="' . h($edit['ua'] ?? '') . '" placeholder="留空用全局 UA"></label>';
+    echo '<label>频道 Referer（可选）<input name="referer" value="' . h($edit['referer'] ?? '') . '" placeholder="源站防盗链要求时填"></label>';
     echo '<label>排序<input type="number" name="sort" value="' . (int)($edit['sort'] ?? 0) . '"></label>';
     echo '<label class="switch-label">启用<label class="jelly"><input type="checkbox" name="enabled" ' . (!$edit || $edit['enabled'] ? 'checked' : '') . '><span></span></label></label>';
     echo '<div><button class="btn btn-primary morph" type="submit">保存频道</button> ';
@@ -119,12 +128,14 @@ if ($page === 'members') {
     $rows = $qStr !== '' ? q("SELECT * FROM members WHERE username LIKE ? ORDER BY id DESC", ['%' . $qStr . '%']) : q("SELECT * FROM members ORDER BY id DESC");
     echo '<section class="card rise"><h2>会员管理（' . count($rows) . '）</h2>';
     echo '<form method="get" class="form form-inline"><input type="hidden" name="r" value="admin"><input type="hidden" name="page" value="members"><label>搜索用户名<input name="q" value="' . h($qStr) . '"></label><button class="btn" type="submit">搜索</button></form>';
-    echo '<div class="table-wrap"><table><thead><tr><th>用户名</th><th>到期时间</th><th>状态</th><th>订阅拉取</th><th>最后拉取</th><th>操作</th></tr></thead><tbody>';
+    echo '<div class="table-wrap"><table><thead><tr><th>用户名</th><th>到期时间</th><th>状态</th><th>订阅拉取</th><th>播放</th><th>24h IP 数</th><th>最后拉取</th><th>操作</th></tr></thead><tbody>';
     foreach ($rows as $m) {
         $valid = member_valid($m);
         echo '<tr><td>' . h($m['username']) . '</td><td>' . h($m['expire_at'] ?? '未开通') . ($valid ? '（剩 ' . days_left($m) . ' 天）' : '') . '</td>';
         echo '<td>' . ((int)$m['status'] !== 1 ? '<span class="status-bad">已禁用</span>' : ($valid ? '<span class="status-ok">有效</span>' : '<span class="status-bad">已到期</span>')) . '</td>';
-        echo '<td>' . (int)$m['sub_count'] . ' 次</td><td>' . h($m['last_sub_at'] ?? '-') . ($m['last_sub_ip'] ? '<br><span class="muted">' . h($m['last_sub_ip']) . '</span>' : '') . '</td>';
+        echo '<td>' . (int)$m['sub_count'] . ' 次</td><td>' . (int)($m['play_count'] ?? 0) . ' 次</td>';
+        $ipN = member_ip_count_24h((int)$m['id']); $ipLimit = (int)setting('max_ips_24h', '0');
+        echo '<td>' . ($ipLimit > 0 && $ipN >= $ipLimit ? '<span class="status-bad">' . $ipN . '（达上限）</span>' : $ipN) . '</td>'; echo '<td>' . h($m['last_sub_at'] ?? '-') . ($m['last_sub_ip'] ? '<br><span class="muted">' . h($m['last_sub_ip']) . '</span>' : '') . '</td>';
         echo '<td class="ops">';
         echo '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="member_add_days"><input type="hidden" name="id" value="' . $m['id'] . '"><input type="number" name="days" value="30" class="days-input" title="加减天数"><button class="btn btn-sm" type="submit">加天数</button></form>';
         echo '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="member_toggle"><input type="hidden" name="id" value="' . $m['id'] . '"><button class="btn btn-sm" type="submit">' . ((int)$m['status'] ? '禁用' : '启用') . '</button></form>';
@@ -179,6 +190,11 @@ if ($page === 'settings') {
     foreach ($presets as $label => $ua) echo '<button class="btn btn-sm preset-ua" type="button" data-ua="' . h($ua) . '">' . h($label) . '</button>';
     echo '<button class="btn btn-sm preset-ua" type="button" data-ua="">清空</button></div>';
     echo '<p class="muted">m3u 订阅会带 #EXTVLCOPT:http-user-agent，txt 订阅首行带 #UA= 注释。频道单独填了 UA 时以频道为准。</p>';
+    echo '<div class="palette-field"><span class="palette-title">防白嫖 / 源地址保护</span>';
+    echo '<label class="switch-label">源地址保护（默认开）：订阅里每条频道都是带 token 的本站代理地址，真实源不下发，过期/重置后播放立刻失效。关掉则订阅直接给真实源地址（快、不吃服务器带宽，但地址一泄露就能绕过会员白嫖）<label class="jelly"><input type="checkbox" name="source_protect" ' . (setting('source_protect', '1') === '1' ? 'checked' : '') . '><span></span></label></label>';
+    echo '<label class="switch-label">允许内网源（自家 udpxy 等 192.168 源才开；关着可防导入的恶意源把服务器当内网跳板）<label class="jelly"><input type="checkbox" name="allow_lan_source" ' . (setting('allow_lan_source', '0') === '1' ? 'checked' : '') . '><span></span></label></label>';
+    echo '<label>每会员 24 小时 IP 上限（0=不限；超限的新 IP 拉订阅/播放会被拒，老 IP 不受影响。填 3~5 可防订阅地址外泄共享）<input type="number" name="max_ips_24h" min="0" max="100" value="' . (int)setting('max_ips_24h', '0') . '"></label>';
+    echo '<p class="muted">保护开启后播放流量走本站服务器转发，观众越多带宽吃得越多；服务器带宽小、源又不怕泄露时可以关。rtmp/rtsp/udp 源没法走 HTTP 代理，订阅里仍是原地址。</p></div>';
     echo '<div class="palette-field"><span class="palette-title">主题配色（素雅双色，点选即时预览，保存后全站生效）</span><div class="palette-grid" id="paletteGrid">';
     $curPalette = theme_palette_key();
     foreach (theme_palettes() as $key => $p) {

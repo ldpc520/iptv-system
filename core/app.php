@@ -1,19 +1,46 @@
 <?php
-// IPTV 管理系统 v1.1.2 核心：数据库、会话、工具函数
+// IPTV 管理系统 v1.2.0 核心：数据库、会话、工具函数
 declare(strict_types=1);
 date_default_timezone_set('Asia/Shanghai');
-define('APP_VERSION', '1.1.2');
+define('APP_VERSION', '1.2.0');
 define('APP_AUTHOR', '风语轮迹');
 define('APP_NAME', 'IPTV 管理系统');
 
 function db_path(): string { return dirname(__DIR__) . '/data/iptv.db'; }
-// 关闭静态连接（恢复备份替换数据库文件前调用，下次 db() 重新打开）
+function data_migrate(): void {
+    $dir = dirname(__DIR__) . '/data';
+    if (!is_file("$dir/index.html")) @file_put_contents("$dir/index.html", '');
+}
+// 安全自检：从公网视角试下载自己的数据库。Apache 靠 data/.htaccess 挡，
+// Nginx 必须配 location ^~ /data/ { deny all; }，没配的话整个库（token/卡密/密码哈希）会被人下走。
+// 结果缓存 1 小时，后台总览显示。
+function data_exposure_status(): string {
+    $cached = setting('data_check_result'); $at = (int)setting('data_check_at', '0');
+    if ($cached !== '' && time() - $at < 3600) return $cached;
+    $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+    $dir = rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/'), '/');
+    $url = $scheme . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . $dir . '/data/iptv.db';
+    $result = 'unknown';
+    if (function_exists('curl_init')) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 3, CURLOPT_CONNECTTIMEOUT => 2,
+            CURLOPT_RANGE => '0-15', CURLOPT_SSL_VERIFYPEER => false, CURLOPT_SSL_VERIFYHOST => 0]);
+        $body = curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+        if ($body !== false) $result = (str_starts_with((string)$body, 'SQLite format 3')) ? 'exposed' : 'safe';
+        elseif ($code === 403 || $code === 404) $result = 'safe';
+    }
+    set_setting('data_check_result', $result); set_setting('data_check_at', (string)time());
+    return $result;
+}
 function db_reset(): void { $GLOBALS['__iptv_pdo'] = null; }
 function db(): PDO {
     if (!empty($GLOBALS['__iptv_pdo'])) return $GLOBALS['__iptv_pdo'];
     $dir = dirname(__DIR__) . '/data';
     if (!is_dir($dir)) @mkdir($dir, 0775, true);
-    $pdo = new PDO('sqlite:' . $dir . '/iptv.db');
+    data_migrate();
+    $pdo = new PDO('sqlite:' . db_path());
     $GLOBALS['__iptv_pdo'] = $pdo;
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
     $pdo->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
@@ -25,6 +52,15 @@ function db(): PDO {
     $pdo->exec("CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL DEFAULT '')");
     $pdo->exec("CREATE TABLE IF NOT EXISTS sub_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, member_id INTEGER NOT NULL, type TEXT NOT NULL, ip TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)");
     $pdo->exec("CREATE TABLE IF NOT EXISTS login_attempts(id INTEGER PRIMARY KEY AUTOINCREMENT, ip TEXT NOT NULL, username TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, locked_until TEXT, updated_at TEXT NOT NULL, UNIQUE(ip, username))");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS rate_limits(k TEXT PRIMARY KEY, n INTEGER NOT NULL DEFAULT 0, window_start INTEGER NOT NULL DEFAULT 0)");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS play_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, member_id INTEGER NOT NULL, channel_id INTEGER NOT NULL DEFAULT 0, ip TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)");
+    // 增量迁移（旧库补列）
+    $cols = array_column($pdo->query("PRAGMA table_info(channels)")->fetchAll(), 'name');
+    if (!in_array('referer', $cols, true)) $pdo->exec("ALTER TABLE channels ADD COLUMN referer TEXT NOT NULL DEFAULT ''");
+    $cols = array_column($pdo->query("PRAGMA table_info(members)")->fetchAll(), 'name');
+    if (!in_array('play_count', $cols, true)) $pdo->exec("ALTER TABLE members ADD COLUMN play_count INTEGER NOT NULL DEFAULT 0");
+    if (!in_array('last_play_at', $cols, true)) $pdo->exec("ALTER TABLE members ADD COLUMN last_play_at TEXT");
+    if (!in_array('last_play_ip', $cols, true)) $pdo->exec("ALTER TABLE members ADD COLUMN last_play_ip TEXT");
     return $pdo;
 }
 function q(string $sql, array $p = []): array { $s = db()->prepare($sql); $s->execute($p); return $s->fetchAll(); }
@@ -62,11 +98,102 @@ function theme_style(): string {
 function now(): string { return date('Y-m-d H:i:s'); }
 function h($s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 function client_ip(): string { return $_SERVER['REMOTE_ADDR'] ?? ''; }
+// token 在 URL 里，Referrer-Policy 防它顺着外链/图片请求漏到第三方；no-store 防缓存
+function security_headers(): void {
+    header('X-Content-Type-Options: nosniff');
+    header('Referrer-Policy: no-referrer');
+    header('X-Frame-Options: DENY');
+    header('Cache-Control: no-store');
+}
+// 固定窗口限流：窗口内超过 $max 次返回 true（已超限）。用于 token 爆破、卡密兑换爆破、注册刷号
+function rate_limited(string $key, int $max, int $windowSec, bool $hit = true): bool {
+    $now = time();
+    $r = q1("SELECT n, window_start FROM rate_limits WHERE k=?", [$key]);
+    if (!$r || $now - (int)$r['window_start'] >= $windowSec) {
+        if ($hit) ex("INSERT INTO rate_limits(k,n,window_start) VALUES(?,1,?) ON CONFLICT(k) DO UPDATE SET n=1, window_start=excluded.window_start", [$key, $now]);
+        return false;
+    }
+    if ((int)$r['n'] >= $max) return true;
+    if ($hit) ex("UPDATE rate_limits SET n=n+1 WHERE k=?", [$key]);
+    return false;
+}
+// 入库前清洗：去掉换行（防往订阅文件里注入假频道行）、限长
+function clean_field(string $s, int $maxLen = 500): string {
+    $s = trim(str_replace(["\r", "\n", "\0"], ' ', $s));
+    return mb_substr($s, 0, $maxLen);
+}
+function valid_stream_url(string $url): bool {
+    return (bool)preg_match('#^(https?|rtmp|rtsp|udp)://[^\s]+$#i', $url) && strlen($url) <= 2000;
+}
+// 服务端签名密钥（分片代理地址签名用），存 settings，备份时清除
+function server_secret(): string {
+    $s = setting('server_secret');
+    if (strlen($s) < 32) { $s = bin2hex(random_bytes(32)); set_setting('server_secret', $s); }
+    return $s;
+}
+function b64u(string $s): string { return rtrim(strtr(base64_encode($s), '+/', '-_'), '='); }
+function b64u_decode(string $s): string { return (string)base64_decode(strtr($s, '-_', '+/')); }
+// 分片代理地址：只接受本站签发的（HMAC + 过期时间），不接受任意 url 参数，防 SSRF 拿服务器当跳板
+function seg_sign(string $url, int $memberId, int $ttl = 21600): string {
+    $exp = time() + $ttl;
+    $payload = $exp . '|' . $memberId . '|' . $url;
+    return b64u($payload) . '.' . hash_hmac('sha256', $payload, server_secret());
+}
+function seg_verify(string $sig): ?array {
+    $pos = strrpos($sig, '.');
+    if ($pos === false) return null;
+    $payload = b64u_decode(substr($sig, 0, $pos));
+    if (!hash_equals(hash_hmac('sha256', $payload, server_secret()), substr($sig, $pos + 1))) return null;
+    $parts = explode('|', $payload, 3);
+    if (count($parts) !== 3 || (int)$parts[0] < time()) return null;
+    return ['member_id' => (int)$parts[1], 'url' => $parts[2]];
+}
+// 代理抓取前的安全检查：只 http/https；默认拒绝内网/保留地址（防导入的恶意源把服务器当内网跳板），
+// 管理员可在设置里放行内网源（自家 udpxy 等场景）
+function proxy_url_allowed(string $url): bool {
+    $p = parse_url($url);
+    if (!$p || !in_array(strtolower($p['scheme'] ?? ''), ['http', 'https'], true) || empty($p['host'])) return false;
+    if (setting('allow_lan_source', '0') === '1') return true;
+    $host = trim($p['host'], '[]');
+    $ips = filter_var($host, FILTER_VALIDATE_IP) ? [$host] : (gethostbynamel($host) ?: []);
+    if (str_contains($host, ':')) $ips = [$host]; // IPv6 字面量
+    foreach ($ips as $ip) {
+        if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) return false;
+    }
+    return $ips !== [] || !filter_var($host, FILTER_VALIDATE_IP); // 解析不到域名时交给 curl 报错，不在此放行 IP 字面量
+}
+// 会员 24 小时内不同 IP 数（订阅+播放），后台可见、超限拦截用
+function member_ip_count_24h(int $memberId): int {
+    $since = date('Y-m-d H:i:s', time() - 86400);
+    $r = q1("SELECT COUNT(DISTINCT ip) c FROM (SELECT ip FROM sub_logs WHERE member_id=? AND created_at>? UNION SELECT ip FROM play_logs WHERE member_id=? AND created_at>?)",
+        [$memberId, $since, $memberId, $since]);
+    return (int)($r['c'] ?? 0);
+}
+function member_ip_over_limit(array $m): bool {
+    $limit = (int)setting('max_ips_24h', '0');
+    if ($limit <= 0) return false;
+    $ips = member_ip_count_24h((int)$m['id']);
+    if ($ips < $limit) return false;
+    // 已达上限时，老 IP 放行、新 IP 拦截
+    $since = date('Y-m-d H:i:s', time() - 86400);
+    $known = q1("SELECT 1 x FROM (SELECT ip FROM sub_logs WHERE member_id=? AND created_at>? UNION SELECT ip FROM play_logs WHERE member_id=? AND created_at>?) WHERE ip=?",
+        [$m['id'], $since, $m['id'], $since, client_ip()]);
+    return !$known;
+}
 
 function session_boot(): void {
     if (session_status() === PHP_SESSION_ACTIVE) return;
-    session_set_cookie_params(['httponly' => true, 'samesite' => 'Lax', 'path' => '/']);
+    $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || strtolower($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';
+    session_set_cookie_params(['httponly' => true, 'samesite' => 'Lax', 'path' => '/', 'secure' => $https]);
     session_start();
+    // 登录态 12 小时无操作过期
+    if (!empty($_SESSION['admin_id']) || !empty($_SESSION['member_id'])) {
+        if (isset($_SESSION['last_seen']) && time() - (int)$_SESSION['last_seen'] > 43200) {
+            unset($_SESSION['admin_id'], $_SESSION['member_id']);
+        }
+        $_SESSION['last_seen'] = time();
+    }
 }
 function csrf(): string { session_boot(); if (empty($_SESSION['csrf'])) $_SESSION['csrf'] = bin2hex(random_bytes(16)); return $_SESSION['csrf']; }
 function csrf_field(): string { return '<input type="hidden" name="_csrf" value="' . csrf() . '">'; }
@@ -78,17 +205,22 @@ function flash(string $msg, string $type = 'ok'): void { session_boot(); $_SESSI
 function take_flash(): ?array { session_boot(); $f = $_SESSION['flash'] ?? null; unset($_SESSION['flash']); return $f; }
 function redirect(string $url): void { header('Location: ' . $url); exit; }
 
-// 登录限流：同 IP+用户名 5 次失败锁 10 分钟
+// 登录限流：同 IP+用户名 5 次失败锁 10 分钟；同 IP 换用户名扫号 20 次也锁
 function login_locked(string $user): bool {
-    $r = q1("SELECT locked_until FROM login_attempts WHERE ip=? AND username=?", [client_ip(), $user]);
-    return $r && $r['locked_until'] && strtotime($r['locked_until']) > time();
+    foreach ([$user, '*'] as $u) {
+        $r = q1("SELECT locked_until FROM login_attempts WHERE ip=? AND username=?", [client_ip(), $u]);
+        if ($r && $r['locked_until'] && strtotime($r['locked_until']) > time()) return true;
+    }
+    return false;
 }
 function login_fail(string $user): void {
-    $r = q1("SELECT attempts FROM login_attempts WHERE ip=? AND username=?", [client_ip(), $user]);
-    $n = ($r ? (int)$r['attempts'] : 0) + 1;
-    $lock = $n >= 5 ? date('Y-m-d H:i:s', time() + 600) : null;
-    ex("INSERT INTO login_attempts(ip,username,attempts,locked_until,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(ip,username) DO UPDATE SET attempts=excluded.attempts, locked_until=excluded.locked_until, updated_at=excluded.updated_at",
-       [client_ip(), $user, $n >= 5 ? 0 : $n, $lock, now()]);
+    foreach ([[$user, 5], ['*', 20]] as [$u, $max]) {
+        $r = q1("SELECT attempts FROM login_attempts WHERE ip=? AND username=?", [client_ip(), $u]);
+        $n = ($r ? (int)$r['attempts'] : 0) + 1;
+        $lock = $n >= $max ? date('Y-m-d H:i:s', time() + 600) : null;
+        ex("INSERT INTO login_attempts(ip,username,attempts,locked_until,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(ip,username) DO UPDATE SET attempts=excluded.attempts, locked_until=excluded.locked_until, updated_at=excluded.updated_at",
+           [client_ip(), $u, $n >= $max ? 0 : $n, $lock, now()]);
+    }
 }
 function login_ok(string $user): void { ex("DELETE FROM login_attempts WHERE ip=? AND username=?", [client_ip(), $user]); }
 
@@ -105,42 +237,46 @@ function gen_card_code(): string {
     return implode('-', $parts);
 }
 
-// 订阅/导出内容生成。$onlyEnabled=true 时只输出启用分类+启用频道
-function build_playlist(string $type, bool $onlyEnabled = true): string {
+// 订阅/导出内容生成。$onlyEnabled=true 时只输出启用分类+启用频道。
+// $protectToken 非空时（会员订阅且开启源地址保护）：每条频道地址换成本站带 token 的
+// play.php 代理地址，真实源地址不出现在订阅里；为空时输出真实地址（管理员导出/关闭保护）。
+function build_playlist(string $type, bool $onlyEnabled = true, string $protectToken = '', string $baseUrl = ''): string {
     $globalUa = trim(setting('global_ua'));
     $cats = q("SELECT * FROM categories" . ($onlyEnabled ? " WHERE enabled=1" : "") . " ORDER BY sort ASC, id ASC");
+    $groups = [];
+    foreach ($cats as $c) {
+        $chs = q("SELECT * FROM channels WHERE cat_id=?" . ($onlyEnabled ? " AND enabled=1" : "") . " ORDER BY sort ASC, id ASC", [$c['id']]);
+        if ($chs) $groups[] = [$c['name'], $chs];
+    }
+    $chs = q("SELECT * FROM channels WHERE cat_id=0" . ($onlyEnabled ? " AND enabled=1" : "") . " ORDER BY sort ASC, id ASC");
+    if ($chs) $groups[] = ['未分类', $chs];
+    $chanUrl = function (array $ch) use ($protectToken, $baseUrl): string {
+        if ($protectToken !== '' && preg_match('#^https?://#i', $ch['url'])) {
+            return $baseUrl . 'play.php?token=' . $protectToken . '&ch=' . (int)$ch['id'];
+        }
+        return $ch['url']; // rtmp/rtsp/udp 没法走 HTTP 代理，原样输出
+    };
     $out = [];
     if ($type === 'm3u') {
         $out[] = '#EXTM3U';
-        foreach ($cats as $c) {
-            $chs = q("SELECT * FROM channels WHERE cat_id=?" . ($onlyEnabled ? " AND enabled=1" : "") . " ORDER BY sort ASC, id ASC", [$c['id']]);
+        foreach ($groups as [$catName, $chs]) {
             foreach ($chs as $ch) {
                 $logo = $ch['logo'] !== '' ? ' tvg-logo="' . str_replace('"', '', $ch['logo']) . '"' : '';
-                $out[] = '#EXTINF:-1' . $logo . ' group-title="' . str_replace('"', '', $c['name']) . '",' . $ch['name'];
-                $ua = trim($ch['ua']) !== '' ? trim($ch['ua']) : $globalUa;
-                if ($ua !== '') $out[] = '#EXTVLCOPT:http-user-agent=' . $ua;
-                $out[] = $ch['url'];
+                $out[] = '#EXTINF:-1' . $logo . ' group-title="' . str_replace('"', '', $catName) . '",' . $ch['name'];
+                if ($protectToken === '') { // 保护模式下 UA/Referer 由 play.php 服务端带，不下发给播放器
+                    $ua = trim($ch['ua']) !== '' ? trim($ch['ua']) : $globalUa;
+                    if ($ua !== '') $out[] = '#EXTVLCOPT:http-user-agent=' . $ua;
+                    if (trim($ch['referer'] ?? '') !== '') $out[] = '#EXTVLCOPT:http-referrer=' . trim($ch['referer']);
+                }
+                $out[] = $chanUrl($ch);
             }
         }
-        // 未分类频道
-        $chs = q("SELECT * FROM channels WHERE cat_id=0" . ($onlyEnabled ? " AND enabled=1" : "") . " ORDER BY sort ASC, id ASC");
-        foreach ($chs as $ch) {
-            $logo = $ch['logo'] !== '' ? ' tvg-logo="' . str_replace('"', '', $ch['logo']) . '"' : '';
-            $out[] = '#EXTINF:-1' . $logo . ' group-title="未分类",' . $ch['name'];
-            $ua = trim($ch['ua']) !== '' ? trim($ch['ua']) : $globalUa;
-            if ($ua !== '') $out[] = '#EXTVLCOPT:http-user-agent=' . $ua;
-            $out[] = $ch['url'];
-        }
     } else {
-        if ($globalUa !== '') $out[] = '#UA=' . $globalUa;
-        foreach ($cats as $c) {
-            $chs = q("SELECT * FROM channels WHERE cat_id=?" . ($onlyEnabled ? " AND enabled=1" : "") . " ORDER BY sort ASC, id ASC", [$c['id']]);
-            if (!$chs) continue;
-            $out[] = $c['name'] . ',#genre#';
-            foreach ($chs as $ch) $out[] = $ch['name'] . ',' . $ch['url'];
+        if ($globalUa !== '' && $protectToken === '') $out[] = '#UA=' . $globalUa;
+        foreach ($groups as [$catName, $chs]) {
+            $out[] = $catName . ',#genre#';
+            foreach ($chs as $ch) $out[] = $ch['name'] . ',' . $chanUrl($ch);
         }
-        $chs = q("SELECT * FROM channels WHERE cat_id=0" . ($onlyEnabled ? " AND enabled=1" : "") . " ORDER BY sort ASC, id ASC");
-        if ($chs) { $out[] = '未分类,#genre#'; foreach ($chs as $ch) $out[] = $ch['name'] . ',' . $ch['url']; }
     }
     return implode("\n", $out) . "\n";
 }
@@ -157,26 +293,30 @@ function parse_playlist(string $text): array {
             if (preg_match('/,(.*)$/', $line, $m)) $name = trim($m[1]);
             if (preg_match('/tvg-logo="([^"]*)"/', $line, $m)) $logo = $m[1];
             if (preg_match('/group-title="([^"]*)"/', $line, $m)) $group = $m[1];
-            $pending = ['name' => $name, 'logo' => $logo, 'cat' => $group !== '' ? $group : $cat, 'ua' => ''];
+            $pending = ['name' => $name, 'logo' => $logo, 'cat' => $group !== '' ? $group : $cat, 'ua' => '', 'referer' => ''];
             continue;
         }
         if (stripos($line, '#EXTVLCOPT:http-user-agent=') === 0) {
             if ($pending) $pending['ua'] = trim(substr($line, strlen('#EXTVLCOPT:http-user-agent=')));
             continue;
         }
+        if (stripos($line, '#EXTVLCOPT:http-referrer=') === 0) {
+            if ($pending) $pending['referer'] = trim(substr($line, strlen('#EXTVLCOPT:http-referrer=')));
+            continue;
+        }
         if ($line[0] === '#') continue;
         if (preg_match('/^(.+?),\s*#genre#\s*$/i', $line, $m)) { $cat = trim($m[1]); continue; }
         if ($pending !== null) {
             if (preg_match('#^https?://#i', $line) || preg_match('#^(rtmp|rtsp|udp)://#i', $line)) {
-                $items[] = ['name' => $pending['name'] !== '' ? $pending['name'] : $line, 'url' => $line, 'logo' => $pending['logo'], 'cat' => $pending['cat'], 'ua' => $pending['ua']];
+                $items[] = ['name' => $pending['name'] !== '' ? $pending['name'] : $line, 'url' => $line, 'logo' => $pending['logo'], 'cat' => $pending['cat'], 'ua' => $pending['ua'], 'referer' => $pending['referer']];
             } else $skipped++;
             $pending = null; continue;
         }
         // txt 行：名称,地址（名称里可能有逗号，取最后一个逗号前为名称需地址以协议开头）
         if (preg_match('/^(.+?),\s*((?:https?|rtmp|rtsp|udp):\/\/\S+)\s*$/i', $line, $m)) {
-            $items[] = ['name' => trim($m[1]), 'url' => trim($m[2]), 'logo' => '', 'cat' => $cat, 'ua' => ''];
+            $items[] = ['name' => trim($m[1]), 'url' => trim($m[2]), 'logo' => '', 'cat' => $cat, 'ua' => '', 'referer' => ''];
         } elseif (preg_match('#^(https?|rtmp|rtsp|udp)://#i', $line)) {
-            $items[] = ['name' => $line, 'url' => $line, 'logo' => '', 'cat' => $cat, 'ua' => ''];
+            $items[] = ['name' => $line, 'url' => $line, 'logo' => '', 'cat' => $cat, 'ua' => '', 'referer' => ''];
         } else $skipped++;
     }
     if ($pending !== null) $skipped++;

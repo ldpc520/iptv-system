@@ -3,6 +3,7 @@ require __DIR__ . '/core/app.php';
 require __DIR__ . '/core/backup.php';
 require __DIR__ . '/core/upgrade.php';
 session_boot();
+security_headers();
 $siteName = setting('site_name', APP_NAME);
 $r = $_GET['r'] ?? '';
 $page = $_GET['page'] ?? 'dashboard';
@@ -34,7 +35,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $u = trim($_POST['username'] ?? ''); $p = $_POST['password'] ?? '';
         if (mb_strlen($u) < 2 || strlen($p) < 6) { flash('用户名至少 2 位，密码至少 6 位', 'err'); redirect('index.php'); }
         ex("INSERT INTO admins(username,pass_hash,created_at) VALUES(?,?,?)", [$u, password_hash($p, PASSWORD_DEFAULT), now()]);
-        $_SESSION['admin_id'] = (int)db()->lastInsertId();
+        $_SESSION['admin_id'] = (int)db()->lastInsertId(); session_regenerate_id(true);
         flash('管理员创建成功'); redirect('index.php?r=admin');
     }
     if ($a === 'admin_login') {
@@ -52,11 +53,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         login_fail($u); flash('用户名或密码不对', 'err'); redirect('index.php?r=login');
     }
     if ($a === 'member_register') {
+        if (rate_limited('register:' . client_ip(), 10, 86400)) { flash('注册太频繁，明天再试', 'err'); redirect('index.php?r=register'); }
         $u = trim($_POST['username'] ?? ''); $p = $_POST['password'] ?? '';
         if (!preg_match('/^[A-Za-z0-9_\x{4e00}-\x{9fa5}]{2,20}$/u', $u) || strlen($p) < 6) { flash('用户名 2-20 位（字母/数字/中文/下划线），密码至少 6 位', 'err'); redirect('index.php?r=register'); }
         if (q1("SELECT id FROM members WHERE username=?", [$u])) { flash('这个用户名已被注册', 'err'); redirect('index.php?r=register'); }
         ex("INSERT INTO members(username,pass_hash,token,created_at) VALUES(?,?,?,?)", [$u, password_hash($p, PASSWORD_DEFAULT), new_token(), now()]);
-        $_SESSION['member_id'] = (int)db()->lastInsertId();
+        $_SESSION['member_id'] = (int)db()->lastInsertId(); session_regenerate_id(true);
         flash('注册成功，用卡密兑换开通会员'); redirect('index.php?r=member');
     }
     if ($a === 'logout') { unset($_SESSION['admin_id'], $_SESSION['member_id']); redirect('index.php?r=login'); }
@@ -65,17 +67,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $me = member();
     if ($me && in_array($a, ['redeem', 'reset_my_token', 'member_password'], true)) {
         if ($a === 'redeem') {
+            if (rate_limited('redeem:' . $me['id'] . ':' . client_ip(), 10, 3600, false)) {
+                flash('兑换失败次数过多，1 小时后再试', 'err'); redirect('index.php?r=member');
+            }
             $code = strtoupper(trim($_POST['code'] ?? ''));
             $card = q1("SELECT * FROM cards WHERE code=?", [$code]);
-            if (!$card) { flash('卡密不存在，检查一下有没有输错', 'err'); redirect('index.php?r=member'); }
-            if ((int)$card['status'] === 1) { flash('这张卡密已经用过了', 'err'); redirect('index.php?r=member'); }
-            if ((int)$card['status'] === 2) { flash('这张卡密已作废', 'err'); redirect('index.php?r=member'); }
-            $base = ($me['expire_at'] && strtotime($me['expire_at']) > time()) ? strtotime($me['expire_at']) : time();
-            $expire = date('Y-m-d H:i:s', $base + (int)$card['days'] * 86400);
-            db()->beginTransaction();
-            ex("UPDATE cards SET status=1, used_by=?, used_at=? WHERE id=? AND status=0", [$me['id'], now(), $card['id']]);
-            ex("UPDATE members SET expire_at=? WHERE id=?", [$expire, $me['id']]);
-            db()->commit();
+            if (!$card || (int)$card['status'] !== 0) {
+                rate_limited('redeem:' . $me['id'] . ':' . client_ip(), 10, 3600);
+                flash(!$card ? '卡密不存在，检查一下有没有输错' : ((int)$card['status'] === 1 ? '这张卡密已经用过了' : '这张卡密已作废'), 'err');
+                redirect('index.php?r=member');
+            }
+            // 原子兑换：BEGIN IMMEDIATE 串行化 + 条件更新查 rowCount，同一张卡并发/重复提交只能成功一次
+            $pdo = db();
+            $pdo->exec('BEGIN IMMEDIATE');
+            try {
+                $st = $pdo->prepare("UPDATE cards SET status=1, used_by=?, used_at=? WHERE id=? AND status=0");
+                $st->execute([$me['id'], now(), $card['id']]);
+                if ($st->rowCount() !== 1) { $pdo->exec('ROLLBACK'); flash('这张卡密已经用过了', 'err'); redirect('index.php?r=member'); }
+                $fresh = q1("SELECT expire_at FROM members WHERE id=?", [$me['id']]);
+                $base = ($fresh['expire_at'] && strtotime($fresh['expire_at']) > time()) ? strtotime($fresh['expire_at']) : time();
+                $expire = date('Y-m-d H:i:s', $base + (int)$card['days'] * 86400);
+                ex("UPDATE members SET expire_at=? WHERE id=?", [$expire, $me['id']]);
+                $pdo->exec('COMMIT');
+            } catch (Throwable $e) {
+                try { $pdo->exec('ROLLBACK'); } catch (Throwable $ignored) {}
+                flash('兑换失败，请重试', 'err'); redirect('index.php?r=member');
+            }
             flash('兑换成功，增加 ' . (int)$card['days'] . ' 天，到期时间 ' . $expire);
             redirect('index.php?r=member');
         }
@@ -98,7 +115,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $back = 'index.php?r=admin&page=' . $page;
         switch ($a) {
             case 'cat_save':
-                $id = (int)($_POST['id'] ?? 0); $name = trim($_POST['name'] ?? '');
+                $id = (int)($_POST['id'] ?? 0); $name = clean_field($_POST['name'] ?? '', 60);
                 $sort = (int)($_POST['sort'] ?? 0); $en = isset($_POST['enabled']) ? 1 : 0;
                 if ($name === '') { flash('分类名不能为空', 'err'); break; }
                 if ($id) ex("UPDATE categories SET name=?,sort=?,enabled=? WHERE id=?", [$name, $sort, $en, $id]);
@@ -129,11 +146,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 break;
             case 'ch_save':
                 $id = (int)($_POST['id'] ?? 0);
-                $name = trim($_POST['name'] ?? ''); $url = trim($_POST['url'] ?? '');
+                $name = clean_field($_POST['name'] ?? '', 100); $url = clean_field($_POST['url'] ?? '', 2000);
                 if ($name === '' || $url === '') { flash('频道名和播放地址必填', 'err'); break; }
-                $vals = [(int)($_POST['cat_id'] ?? 0), $name, $url, trim($_POST['logo'] ?? ''), trim($_POST['ua'] ?? ''), (int)($_POST['sort'] ?? 0), isset($_POST['enabled']) ? 1 : 0];
-                if ($id) ex("UPDATE channels SET cat_id=?,name=?,url=?,logo=?,ua=?,sort=?,enabled=? WHERE id=?", [...$vals, $id]);
-                else ex("INSERT INTO channels(cat_id,name,url,logo,ua,sort,enabled) VALUES(?,?,?,?,?,?,?)", $vals);
+                if (!valid_stream_url($url)) { flash('播放地址格式不对，要以 http://、https://、rtmp:// 等开头', 'err'); break; }
+                $vals = [(int)($_POST['cat_id'] ?? 0), $name, $url, clean_field($_POST['logo'] ?? '', 1000), clean_field($_POST['ua'] ?? '', 300), clean_field($_POST['referer'] ?? '', 1000), (int)($_POST['sort'] ?? 0), isset($_POST['enabled']) ? 1 : 0];
+                if ($id) ex("UPDATE channels SET cat_id=?,name=?,url=?,logo=?,ua=?,referer=?,sort=?,enabled=? WHERE id=?", [...$vals, $id]);
+                else ex("INSERT INTO channels(cat_id,name,url,logo,ua,referer,sort,enabled) VALUES(?,?,?,?,?,?,?,?)", $vals);
                 flash('频道已保存'); $back = 'index.php?r=admin&page=channels'; break;
             case 'ch_toggle':
                 $id = (int)$_POST['id']; $c = q1("SELECT enabled FROM channels WHERE id=?", [$id]);
@@ -153,13 +171,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 foreach ($items as $it) {
                     $catId = 0;
                     if ($it['cat'] !== '' && $it['cat'] !== '未分类') {
+                        $it['cat'] = clean_field($it['cat'], 60);
                         $c = q1("SELECT id FROM categories WHERE name=?", [$it['cat']]);
                         if (!$c) { $mx = (int)(q1("SELECT COALESCE(MAX(sort),0) m FROM categories")['m'] ?? 0); ex("INSERT INTO categories(name,sort,enabled) VALUES(?,?,1)", [$it['cat'], $mx + 10]); $catId = (int)db()->lastInsertId(); }
                         else $catId = (int)$c['id'];
                     }
                     if ($dedupe && q1("SELECT id FROM channels WHERE url=?", [$it['url']])) { $dup++; continue; }
                     $mx = (int)(q1("SELECT COALESCE(MAX(sort),0) m FROM channels WHERE cat_id=?", [$catId])['m'] ?? 0);
-                    ex("INSERT INTO channels(cat_id,name,url,logo,ua,sort,enabled) VALUES(?,?,?,?,?,?,1)", [$catId, $it['name'], $it['url'], $it['logo'], $it['ua'], $mx + 10]);
+                    ex("INSERT INTO channels(cat_id,name,url,logo,ua,referer,sort,enabled) VALUES(?,?,?,?,?,?,?,1)", [$catId, clean_field($it['name'], 100), clean_field($it['url'], 2000), clean_field($it['logo'], 1000), clean_field($it['ua'], 300), clean_field($it['referer'] ?? '', 1000), $mx + 10]);
                     $ok++;
                 }
                 db()->commit();
@@ -167,7 +186,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $back = 'index.php?r=admin&page=channels'; break;
             case 'settings_save':
                 set_setting('site_name', trim($_POST['site_name'] ?? '') ?: APP_NAME);
-                set_setting('global_ua', trim($_POST['global_ua'] ?? ''));
+                set_setting('global_ua', clean_field($_POST['global_ua'] ?? '', 300));
+                set_setting('source_protect', isset($_POST['source_protect']) ? '1' : '0');
+                set_setting('allow_lan_source', isset($_POST['allow_lan_source']) ? '1' : '0');
+                set_setting('max_ips_24h', (string)max(0, min(100, (int)($_POST['max_ips_24h'] ?? 0))));
                 $palette = trim($_POST['theme_palette'] ?? 'turquoise');
                 if (isset(theme_palettes()[$palette])) set_setting('theme_palette', $palette);
                 flash('设置已保存'); break;
@@ -181,7 +203,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($m) ex("UPDATE members SET status=? WHERE id=?", [(int)$m['status'] ? 0 : 1, $id]);
                 flash('会员状态已切换'); break;
             case 'member_add_days':
-                $id = (int)$_POST['id']; $days = (int)($_POST['days'] ?? 0); $m = q1("SELECT expire_at FROM members WHERE id=?", [$id]);
+                $id = (int)$_POST['id']; $days = max(-3650, min(3650, (int)($_POST['days'] ?? 0))); $m = q1("SELECT expire_at FROM members WHERE id=?", [$id]);
                 if ($m && $days !== 0) {
                     $base = ($m['expire_at'] && strtotime($m['expire_at']) > time()) ? strtotime($m['expire_at']) : time();
                     ex("UPDATE members SET expire_at=? WHERE id=?", [date('Y-m-d H:i:s', $base + $days * 86400), $id]);
@@ -195,7 +217,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ex("DELETE FROM members WHERE id=?", [(int)$_POST['id']]); flash('会员已删除'); break;
             case 'cards_gen':
                 $count = max(1, min(1000, (int)($_POST['count'] ?? 1)));
-                $days = max(1, (int)($_POST['days'] ?? 30));
+                $days = max(1, min(3650, (int)($_POST['days'] ?? 30)));
                 $note = trim($_POST['note'] ?? '');
                 $batch = date('YmdHis');
                 $made = 0; $tries = 0;
