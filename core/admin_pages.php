@@ -114,7 +114,7 @@ if ($page === 'channels') {
         echo '</fieldset>';
     }
     echo '</div></div>';
-    echo '<p class="muted wide">选线优先级：同省同运营商 &gt; 同运营商全国 &gt; 同省全网通 &gt; 全网通全国 &gt; 任意启用线路。运营商单播线路（联通/电信/移动）只认网内地址，代理模式选「强制跳转」：订阅是签名地址，打开立即 302 让播放器在网内直连，秒开；公网全网通线路想防盗选「强制代理」。线路没强制设置时跟随所在分类，分类也没设才看全局。udpxy 组播地址（/udp/239.x.x.x:端口）是 TS 流没有播放列表，轻量模式自动 302；全代理转发整条流双倍吃带宽。</p>';
+    echo '<p class="muted wide">订阅按会员运营商过滤频道：全网通会员只看得到有全网通线路的频道，运营商会员能看到该运营商（同省或全国）单播频道 + 全网通频道，其它运营商/省份的单播频道不显示，分类下频道全被过滤时分类也不出现。可见线路内选线优先级：同省同运营商 &gt; 同运营商全国 &gt; 同省全网通 &gt; 全网通全国。运营商单播线路（联通/电信/移动）只认网内地址，代理模式选「强制跳转」：订阅是签名地址，打开立即 302 让播放器在网内直连，秒开；公网全网通线路想防盗选「强制代理」。线路没强制设置时跟随所在分类，分类也没设才看全局。udpxy 组播地址（/udp/239.x.x.x:端口）是 TS 流没有播放列表，轻量模式自动 302；全代理转发整条流双倍吃带宽。</p>';
     echo '<div><button class="btn btn-primary morph" type="submit">保存频道</button> ';
     if ($edit) echo '<a class="btn" href="index.php?r=admin&page=channels">取消编辑</a>';
     echo '</div></form></section>';
@@ -142,7 +142,7 @@ if ($page === 'channels') {
         . '<label>按运营商导出<select name="operator">' . operator_options('联通') . '</select></label>'
         . '<label>省份<select name="province">' . province_options('全国') . '</select></label>'
         . '<label>格式<select name="type"><option value="m3u">M3U</option><option value="txt">TXT</option></select></label>'
-        . '<button class="btn" type="submit">导出该运营商线路</button><span class="muted">每频道按选线规则只出一行</span></form>';
+        . '<button class="btn" type="submit">导出该运营商线路</button><span class="muted">与该运营商会员订阅一致：只出看得到的频道，每频道一行</span></form>';
     echo '<form method="post" data-confirm="批量删除选中的频道？">' . csrf_field() . '<input type="hidden" name="a" value="ch_batch_delete">';
     echo '<div class="table-wrap"><table><thead><tr><th><input type="checkbox" id="checkAll"></th><th>频道名</th><th>分类</th><th>线路</th><th>主线路地址</th><th>保护</th><th>启用</th><th>操作</th></tr></thead><tbody>';
     foreach ($rows as $row) {
@@ -180,7 +180,7 @@ if ($page === 'import') {
     echo '<div class="form-grid"><label>整批线路运营商（导入广东联通单播表就选联通）<select name="operator">' . operator_options('全网通') . '</select></label>';
     echo '<label>整批线路省份<select name="province">' . province_options('全国') . '</select></label>';
     echo '<label>整批线路代理模式<select name="protect_mode"><option value="follow">跟随分类/全局</option><option value="redirect">强制跳转（单播表选这个）</option><option value="proxy">强制代理</option><option value="direct">强制直连</option></select></label></div>';
-    echo '<p class="muted">同分类同名频道会自动合并为多线路：先导全网通表，再导广东联通表，同名频道就挂上第二条广东联通线路，不会重复建频道。会员按自己绑定的运营商/省份自动选线。</p>';
+    echo '<p class="muted">同分类同名频道会自动合并为多线路：先导全网通表，再导广东联通表，同名频道就挂上第二条广东联通线路，不会重复建频道。会员订阅按自己绑定的运营商/省份过滤频道并选线：全网通会员看不到单播频道，运营商会员看到单播+全网通频道。</p>';
     echo '<label class="switch-label">重复线路跳过<label class="jelly"><input type="checkbox" name="dedupe" checked><span></span></label></label>';
     echo '<button class="btn btn-primary morph" type="submit">开始导入</button></form></section>';
 }
@@ -199,12 +199,15 @@ if ($page === 'members') {
     echo '<button class="btn btn-primary morph" type="submit">添加会员</button></form></section>';
     echo '<section class="card rise"><h2>会员管理（' . count($rows) . '）</h2>';
     echo '<form method="get" class="form form-inline"><input type="hidden" name="r" value="admin"><input type="hidden" name="page" value="members"><label>搜索用户名<input name="q" value="' . h($qStr) . '"></label><button class="btn" type="submit">搜索</button></form>';
-    echo '<div class="table-wrap"><table><thead><tr><th>用户名</th><th>宽带</th><th>到期时间</th><th>状态</th><th>订阅拉取</th><th>24h 拉取</th><th>播放</th><th>24h IP 数</th><th>最后拉取</th><th>操作</th></tr></thead><tbody>';
+    echo '<div class="table-wrap"><table><thead><tr><th>用户名</th><th>宽带</th><th>订阅频道</th><th>到期时间</th><th>状态</th><th>订阅拉取</th><th>24h 拉取</th><th>播放</th><th>24h IP 数</th><th>最后拉取</th><th>操作</th></tr></thead><tbody>';
+    $visCache = [];
     foreach ($rows as $m) {
+        $visKey = clean_operator($m['operator'] ?? '全网通') . '|' . clean_province($m['province'] ?? '全国');
+        if (!isset($visCache[$visKey])) $visCache[$visKey] = visible_channel_count(clean_operator($m['operator'] ?? '全网通'), clean_province($m['province'] ?? '全国'));
         $valid = member_valid($m);
         $delAt = member_delete_at($m);
         $delNote = $delAt ? '（' . max(0, (int)ceil(($delAt - time()) / 86400)) . ' 天后自动删除）' : '';
-        echo '<tr><td>' . h($m['username']) . '</td><td>' . h(clean_province($m['province'] ?? '全国') === '全国' ? clean_operator($m['operator'] ?? '全网通') : clean_province($m['province']) . clean_operator($m['operator'] ?? '全网通')) . '</td><td>' . h($m['expire_at'] ?? '未开通') . ($valid ? '（剩 ' . days_left($m) . ' 天）' : $delNote) . '</td>';
+        echo '<tr><td>' . h($m['username']) . '</td><td>' . h(clean_province($m['province'] ?? '全国') === '全国' ? clean_operator($m['operator'] ?? '全网通') : clean_province($m['province']) . clean_operator($m['operator'] ?? '全网通')) . '</td><td>' . $visCache[$visKey] . ' 个</td><td>' . h($m['expire_at'] ?? '未开通') . ($valid ? '（剩 ' . days_left($m) . ' 天）' : $delNote) . '</td>';
         echo '<td>' . ((int)$m['status'] !== 1 ? '<span class="status-bad">已禁用</span>' : ($valid ? '<span class="status-ok">有效</span>' : '<span class="status-bad">已到期</span>')) . '</td>';
         echo '<td>' . (int)$m['sub_count'] . ' 次</td>';
         $pull24 = member_pull_count_24h((int)$m['id']); $pullLim = (int)setting('sub_pull_limit_1h', '30');

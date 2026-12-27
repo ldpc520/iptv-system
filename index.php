@@ -679,7 +679,7 @@ if ($r === 'login' || $r === 'register' || $r === '') {
     echo '<label>用户名<input name="username" required autocomplete="username" placeholder="2-20 位字母/数字/中文"></label>';
     echo '<label>密码（至少 6 位）<input type="password" name="password" required autocomplete="new-password" placeholder="设置密码"></label>';
     echo '<label>卡密<input name="code" required autocomplete="off" placeholder="XXXX-XXXX-XXXX-XXXX"></label>';
-    echo '<label>宽带运营商（选对了走对应单播线路，播得更稳）<select name="operator">' . operator_options('全网通') . '</select></label>';
+    echo '<label>宽带运营商（选对了能看到对应单播频道，频道更多）<select name="operator">' . operator_options('全网通') . '</select></label>';
     echo '<label>所在省份<select name="province">' . province_options('全国') . '</select></label>';
     echo '<button class="btn btn-primary morph" type="submit">注册并开通</button></form></div>';
     // 管理员登录
@@ -725,7 +725,7 @@ if ($r === 'member') {
         echo '<form method="post" class="inline-form" data-confirm="重置后旧订阅地址立即失效，播放器里要换新地址。确定重置？">' . csrf_field() . '<input type="hidden" name="a" value="reset_my_token"><button class="btn btn-danger" type="submit">重置订阅地址</button></form>';
     }
     echo '</section>';
-    echo '<section class="card rise"><h2>我的宽带</h2><p class="muted">订阅会按运营商和省份自动选线路：广东联通走广东联通单播，电信/移动同理；没绑定走全网通线路。换了宽带在这里改，重新拉订阅生效。</p>';
+    echo '<section class="card rise"><h2>我的宽带</h2><p class="muted">订阅按你的运营商和省份显示频道：绑对运营商能看到该运营商的单播频道 + 全网通频道，频道更多；选全网通只显示全网通频道。当前你的订阅有 ' . visible_channel_count(clean_operator($me['operator'] ?? '全网通'), clean_province($me['province'] ?? '全国')) . ' 个频道。换了宽带在这里改，重新拉订阅生效。</p>';
     echo '<form method="post" class="form form-inline">' . csrf_field() . '<input type="hidden" name="a" value="member_network">';
     echo '<label>运营商<select name="operator">' . operator_options(clean_operator($me['operator'] ?? '全网通')) . '</select></label>';
     echo '<label>省份<select name="province">' . province_options(clean_province($me['province'] ?? '全国')) . '</select></label>';

@@ -1,8 +1,8 @@
 <?php
-// IPTV 管理系统 v1.3.7 核心：数据库、会话、工具函数
+// IPTV 管理系统 v1.3.8 核心：数据库、会话、工具函数
 declare(strict_types=1);
 date_default_timezone_set('Asia/Shanghai');
-define('APP_VERSION', '1.3.7');
+define('APP_VERSION', '1.3.8');
 define('APP_AUTHOR', '风语轮迹');
 define('APP_NAME', 'IPTV 管理系统');
 
@@ -195,7 +195,18 @@ function line_tag(array $line): string {
     $op = $line['operator'] ?? '全网通'; $pr = $line['province'] ?? '全国';
     return ($pr === '全国' ? '' : $pr) . $op;
 }
-// 订阅选线：同省同运营商 > 同运营商全国 > 同省全网通 > 全网通全国 > 任意启用线路兜底。
+// 线路可见性（v1.3.8）：全网通线路所有人可见；运营商单播线路只对同运营商、
+// 且省份匹配（线路省份=全国 或 与会员省份相同）的会员可见。选全网通的会员
+// 看不到单播频道，选运营商的会员能看到该运营商单播 + 全网通频道。
+function line_visible(array $line, string $operator, string $province): bool {
+    $operator = clean_operator($operator); $province = clean_province($province);
+    $op = clean_operator($line['operator'] ?? '全网通'); $pr = clean_province($line['province'] ?? '全国');
+    if ($op === '全网通') return true;
+    return $operator === $op && ($pr === '全国' || $pr === $province);
+}
+// 订阅选线：先按可见性过滤，再在可见线路里选：
+// 同省同运营商 > 同运营商全国 > 同省全网通 > 全网通全国 > 外省全网通。
+// 没有可见线路返回 null，频道不进订阅（不再拿不匹配的单播线路兜底）。
 // $lines 应已按 sort,id 排好，同级取靠前的（管理员用排序定主备）。
 function pick_line(array $lines, string $operator, string $province): ?array {
     $operator = clean_operator($operator); $province = clean_province($province);
@@ -205,15 +216,33 @@ function pick_line(array $lines, string $operator, string $province): ?array {
         if ($operator !== '全网通' && $op === $operator && $pr === '全国') return 4;
         if ($op === '全网通' && $province !== '全国' && $pr === $province) return 3;
         if ($op === '全网通' && $pr === '全国') return 2;
-        if ($operator !== '全网通' && $op === $operator) return 1; // 同运营商但外省，聊胜于无
-        return 0;
+        return 1; // 外省全网通线路，人人可见，优先级最低
     };
-    $best = null; $bestScore = -1;
+    $best = null; $bestScore = 0;
     foreach ($lines as $l) {
+        if (!line_visible($l, $operator, $province)) continue;
         $sc = $score($l);
         if ($sc > $bestScore) { $bestScore = $sc; $best = $l; }
     }
     return $best;
+}
+// 某运营商/省份会员订阅里能看到的频道数（后台会员列表/会员中心预览用）
+function visible_channel_count(string $operator, string $province): int {
+    $linesByCh = [];
+    foreach (q("SELECT * FROM channel_lines WHERE enabled=1 ORDER BY channel_id ASC, sort ASC, id ASC") as $l) {
+        $linesByCh[(int)$l['channel_id']][] = $l;
+    }
+    $n = 0;
+    foreach (q("SELECT c.id, c.url, c.protect_mode, c.ua, c.referer FROM channels c
+                LEFT JOIN categories cat ON cat.id = c.cat_id
+                WHERE c.enabled=1 AND (c.cat_id=0 OR cat.enabled=1)") as $ch) {
+        $lines = $linesByCh[(int)$ch['id']] ?? [];
+        if (!$lines && ($ch['url'] ?? '') !== '') {
+            $lines = [['id' => 0, 'url' => $ch['url'], 'operator' => '全网通', 'province' => '全国']];
+        }
+        if ($lines && pick_line($lines, $operator, $province)) $n++;
+    }
+    return $n;
 }
 // 频道主线路同步回 channels 表旧字段（兼容旧导出/测试/回滚旧版），取第一条启用线路
 function sync_channel_primary(int $channelId): void {
@@ -453,9 +482,10 @@ function channel_use_proxy(array $ch, string $catMode = 'follow', ?array $line =
     return effective_protect_mode($ch, $catMode, $line) !== 'direct'; // 跳转模式订阅里也是签名地址
 }
 // 订阅/导出内容生成。$onlyEnabled=true 时只输出启用分类+启用频道+启用线路。
-// 会员订阅（$protectMemberId 非空）：按会员运营商/省份每频道选一条线路，
+// 会员订阅（$protectMemberId 非空）：按会员运营商/省份过滤频道并每频道选一条线路，
+// 没有可见线路的频道不进订阅，分类下频道全被过滤时该分类也不出现。
 // 线路模式决定走签名代理地址还是直连真实源。管理员导出：$exportOperator='all' 输出全部线路
-// （同名多行，播放器当备线），给具体运营商则按该运营商/省份选线输出真实地址。
+// （同名多行，播放器当备线），给具体运营商则按同样的可见性规则过滤+选线输出真实地址。
 // 全程 3 条查询（分类/频道/线路）内存分组，不再逐分类查频道。
 function build_playlist(string $type, bool $onlyEnabled = true, string $protectMemberId = '', string $baseUrl = '', ?array $fpMember = null, string $exportOperator = '', string $exportProvince = '全国'): string {
     $globalUa = trim(setting('global_ua'));
