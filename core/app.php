@@ -1,8 +1,8 @@
 <?php
-// IPTV 管理系统 v1.3.11 核心：数据库、会话、工具函数
+// IPTV 管理系统 v1.3.12 核心：数据库、会话、工具函数
 declare(strict_types=1);
 date_default_timezone_set('Asia/Shanghai');
-define('APP_VERSION', '1.3.11');
+define('APP_VERSION', '1.3.12');
 define('APP_AUTHOR', '风语轮迹');
 define('APP_NAME', 'IPTV 管理系统');
 
@@ -183,7 +183,10 @@ function clean_field(string $s, int $maxLen = 500): string {
     return mb_substr($s, 0, $maxLen);
 }
 function valid_stream_url(string $url): bool {
-    return (bool)preg_match('#^(https?|rtmp|rtsp|udp)://[^\s]+$#i', $url) && strlen($url) <= 2000;
+    if (strlen($url) > 2000 || preg_match('/\s/', $url)) return false;
+    // proxy-scripts/ 文件夹内的 PHP 代理脚本相对路径（如 proxy-scripts/itouchtv.php?id=1197）
+    if (is_proxy_script_url($url)) return resolve_proxy_script($url) !== null || !is_file(proxy_scripts_dir() . '/' . basename(parse_url(normalize_line_url($url), PHP_URL_PATH)));
+    return (bool)preg_match('#^(https?|rtmp|rtsp|udp)://[^\s]+$#i', $url);
 }
 // 线路/会员的运营商与省份标签。会员未绑定默认全网通/全国，订阅走全网通线路。
 function operators(): array { return ['全网通', '联通', '电信', '移动', '广电', '其它']; }
@@ -295,6 +298,103 @@ function script_signed_url(string $base, ?int $exp = null): string {
     return ($parts['scheme'] ?? 'http') . '://' . $auth . $parts['host']
         . (isset($parts['port']) ? ':' . $parts['port'] : '') . ($parts['path'] ?? '/')
         . '?' . http_build_query($params);
+}
+
+// ---- proxy-scripts/ 文件夹脚本（v1.3.12）----
+// 把正常 PHP 代理源码（如触电 itouchtv.php，未修改、能直接播放那种）放进站点目录
+// proxy-scripts/ 文件夹，线路地址填 proxy-scripts/itouchtv.php?id=1197，系统自动按
+// 脚本签名处理：订阅出签名 play 地址，play.php 验签（会员/频道/线路/时效）后才在
+// 服务端 include 执行脚本，捕获其 302/输出再给播放器。无签名/过期/篡改不执行脚本。
+// 不用改脚本、不用部署守卫/key。直接访问该目录靠 .htaccess（Apache）+ 宝塔 Nginx
+// location 规则拒绝（见 proxy-scripts/README.md 与设置页），双保险。
+function proxy_scripts_dir(): string { return dirname(__DIR__) . '/proxy-scripts'; }
+// 归一化线路地址：本站完整 URL 指向 proxy-scripts/xxx.php 时转成相对路径存库，
+// 换域名/端口不用改频道；相对路径去掉 ./ 和前导 /
+function normalize_line_url(string $url): string {
+    $url = trim($url);
+    if (preg_match('#^(?:https?://([^/]+))?/?(?:\./)?proxy-scripts/([^/?\#]+\.php)(\?[^\#]*)?$#i', $url, $m)) {
+        $host = $m[1] ?? '';
+        if ($host === '' || strcasecmp($host, $_SERVER['HTTP_HOST'] ?? '') === 0) {
+            return 'proxy-scripts/' . rawurldecode($m[2]) . ($m[3] ?? '');
+        }
+    }
+    return $url;
+}
+function is_proxy_script_url(string $url): bool {
+    return (bool)preg_match('#^proxy-scripts/[^/?\#\\\\]+\.php(\?[^\#]*)?$#i', normalize_line_url($url));
+}
+// 解析并校验脚本文件：只允许 proxy-scripts/ 目录内直属 .php，防目录穿越
+// （../、绝对路径、URL 编码绕过、子目录、符号链接跳出目录一律拒绝）。
+// 返回 [绝对路径, 参数数组]，非法返回 null。
+function resolve_proxy_script(string $url): ?array {
+    $url = normalize_line_url($url);
+    if (!preg_match('#^proxy-scripts/([^/?\#\\\\]+\.php)(\?(.*))?$#i', $url, $m)) return null;
+    $file = rawurldecode($m[1]);
+    if ($file !== basename($file) || str_contains($file, '..') || str_contains($file, "\0")
+        || strtolower($file) === 'index.php') return null;
+    $dir = realpath(proxy_scripts_dir());
+    if ($dir === false) return null;
+    $path = realpath($dir . '/' . $file);
+    if ($path === false || dirname($path) !== $dir || !is_file($path)
+        || strtolower(pathinfo($path, PATHINFO_EXTENSION)) !== 'php') return null;
+    $params = [];
+    if (!empty($m[3])) parse_str($m[3], $params);
+    return [$path, $params, $file];
+}
+// 后台设置页列已放置脚本（文件名/大小/修改时间），确认放对位置；index.php 是守卫不列
+function list_proxy_scripts(): array {
+    $dir = proxy_scripts_dir();
+    if (!is_dir($dir)) return [];
+    $out = [];
+    foreach (scandir($dir) ?: [] as $f) {
+        if ($f === '.' || $f === '..' || strtolower($f) === 'index.php') continue;
+        $p = $dir . '/' . $f;
+        if (!is_file($p) || strtolower(pathinfo($f, PATHINFO_EXTENSION)) !== 'php') continue;
+        $out[] = ['name' => $f, 'size' => filesize($p), 'mtime' => filemtime($p)];
+    }
+    usort($out, fn($a, $b) => strcmp($a['name'], $b['name']));
+    return $out;
+}
+// 服务端执行 proxy-scripts 脚本：传 id 等参数，捕获输出与 Location/Content-Type。
+// 脚本若 header('Location:') 后 exit，请求在此直接以 302 结束（播放器拿到跳转）；
+// 正常返回则把捕获结果交调用方。脚本内凭据不进订阅/页面/日志（日志只记文件名）。
+function run_proxy_script(string $url): array {
+    $fail = ['ok' => false, 'location' => '', 'body' => '', 'code' => 0, 'content_type' => '', 'file' => '', 'error' => ''];
+    $r = resolve_proxy_script($url);
+    if (!$r) { $fail['error'] = '脚本不存在或路径不合法（只允许 proxy-scripts/ 目录内 .php 文件）'; return $fail; }
+    [$path, $params, $file] = $r;
+    $fail['file'] = $file;
+    $oldGet = $_GET; $oldReq = $_REQUEST; $oldCwd = getcwd();
+    $oldServer = array_intersect_key($_SERVER, array_flip(['QUERY_STRING', 'REQUEST_URI', 'SCRIPT_NAME', 'PHP_SELF']));
+    $_GET = $params; $_REQUEST = $params;
+    $_SERVER['QUERY_STRING'] = http_build_query($params);
+    $_SERVER['REQUEST_URI'] = '/proxy-scripts/' . $file . ($_SERVER['QUERY_STRING'] !== '' ? '?' . $_SERVER['QUERY_STRING'] : '');
+    $_SERVER['SCRIPT_NAME'] = '/proxy-scripts/' . $file;
+    $_SERVER['PHP_SELF'] = $_SERVER['SCRIPT_NAME'];
+    if (!defined('IPTV_PROXY_SCRIPT')) define('IPTV_PROXY_SCRIPT', true);
+    $before = headers_list();
+    ob_start();
+    try {
+        chdir(dirname($path)); // 脚本相对 include/读文件按自己目录走
+        include $path;
+    } catch (Throwable $e) {
+        $fail['error'] = '脚本执行出错';
+    }
+    $body = (string)ob_get_clean();
+    chdir($oldCwd);
+    $_GET = $oldGet; $_REQUEST = $oldReq;
+    foreach ($oldServer as $k => $v) $_SERVER[$k] = $v;
+    $location = ''; $ctype = '';
+    foreach (array_diff(headers_list(), $before) as $h) {
+        if (stripos($h, 'Location:') === 0) $location = trim(substr($h, 9));
+        if (stripos($h, 'Content-Type:') === 0) $ctype = trim(substr($h, 13));
+    }
+    if ($location !== '') @header_remove('Location');
+    if ($ctype !== '') @header_remove('Content-Type');
+    $code = http_response_code() ?: 200;
+    return ['ok' => $fail['error'] === '' && ($location !== '' || $body !== ''),
+        'location' => $location, 'body' => $body, 'code' => $code,
+        'content_type' => $ctype, 'file' => $file, 'error' => $fail['error']];
 }
 function play_sign(int $memberId, int $channelId, int $lineId = 0): string {
     // 签名绑定会员+频道+线路：订阅选了哪条线路，播放就走哪条，改参数过不了 HMAC
@@ -561,7 +661,10 @@ function build_playlist(string $type, bool $onlyEnabled = true, string $protectM
     $useProxy = function (array $ch, array $line, string $cm) use ($protectMemberId): bool {
         // 脚本签名线路订阅里也必须是签名 play 地址（play.php 验签后带时效签名跳脚本），
         // 即使代理模式是直连也不下发脚本基础地址
-        return $protectMemberId !== '' && preg_match('#^https?://#i', $line['url'])
+        if ($protectMemberId === '') return false;
+        // proxy-scripts/ 文件夹脚本自动签名（不用开开关），订阅永不下发脚本路径
+        if (is_proxy_script_url($line['url'])) return true;
+        return preg_match('#^https?://#i', $line['url'])
             && (!empty($line['script_sign']) || channel_use_proxy($ch, $cm, $line));
     };
     $entryUrl = function (array $ch, array $line, string $cm) use ($protectMemberId, $baseUrl, $useProxy): string {
@@ -622,15 +725,15 @@ function parse_playlist(string $text): array {
         if ($line[0] === '#') continue;
         if (preg_match('/^(.+?),\s*#genre#\s*$/i', $line, $m)) { $cat = trim($m[1]); continue; }
         if ($pending !== null) {
-            if (preg_match('#^https?://#i', $line) || preg_match('#^(rtmp|rtsp|udp)://#i', $line)) {
+            if (preg_match('#^https?://#i', $line) || preg_match('#^(rtmp|rtsp|udp)://#i', $line) || is_proxy_script_url($line)) {
                 $items[] = ['name' => $pending['name'] !== '' ? $pending['name'] : $line, 'url' => $line, 'logo' => $pending['logo'], 'cat' => $pending['cat'], 'ua' => $pending['ua'], 'referer' => $pending['referer']];
             } else $skipped++;
             $pending = null; continue;
         }
         // txt 行：名称,地址（名称里可能有逗号，取最后一个逗号前为名称需地址以协议开头）
-        if (preg_match('/^(.+?),\s*((?:https?|rtmp|rtsp|udp):\/\/\S+)\s*$/i', $line, $m)) {
+        if (preg_match('/^(.+?),\s*((?:(?:https?|rtmp|rtsp|udp):\/\/|proxy-scripts\/)\S+)\s*$/i', $line, $m)) {
             $items[] = ['name' => trim($m[1]), 'url' => trim($m[2]), 'logo' => '', 'cat' => $cat, 'ua' => '', 'referer' => ''];
-        } elseif (preg_match('#^(https?|rtmp|rtsp|udp)://#i', $line)) {
+        } elseif (preg_match('#^(https?|rtmp|rtsp|udp)://#i', $line) || is_proxy_script_url($line)) {
             $items[] = ['name' => $line, 'url' => $line, 'logo' => '', 'cat' => $cat, 'ua' => '', 'referer' => ''];
         } else $skipped++;
     }

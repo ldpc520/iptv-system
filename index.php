@@ -175,10 +175,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($line) { $ch['url'] = $line['url']; $ch['ua'] = $line['ua']; $ch['referer'] = $line['referer']; $ch['protect_mode'] = $line['protect_mode']; }
         // 脚本签名线路带时效签名测（不带签名脚本端守卫会 403，测出来是假失败）
         $scriptSign = !empty($line['script_sign']);
+        $folderScript = is_proxy_script_url($ch['url']);
         if ($scriptSign && preg_match('#^https?://#i', $ch['url'])) $ch['url'] = script_signed_url($ch['url']);
         $ua = trim($ch['ua']) !== '' ? trim($ch['ua']) : trim(setting('global_ua'));
         if ($ua === '') $ua = 'Mozilla/5.0';
-        $direct = proxy_probe($ch['url'], $ua, trim($ch['referer'] ?? ''));
+        if ($folderScript) {
+            // 文件夹脚本本地执行测：捕获 302/输出即通过，不走网络探测
+            $t0 = microtime(true);
+            $res = run_proxy_script($ch['url']);
+            $direct = ['ok' => $res['ok'], 'status' => $res['location'] !== '' ? 302 : $res['code'],
+                'content_type' => $res['content_type'], 'final_host' => parse_url($res['location'], PHP_URL_HOST) ?: '',
+                'ms' => (int)round((microtime(true) - $t0) * 1000), 'errno' => 0,
+                'error_cat' => $res['ok'] ? '' : 'script', 'error_msg' => $res['error'],
+                'is_playlist' => false, 'segments' => 0, 'redirects' => $res['location'] !== '' ? 1 : 0,
+                'tls_fallback' => false, 'retried' => false, 'bytes' => strlen($res['body']),
+                'body' => '', 'final_url' => ''];
+        } else {
+            $direct = proxy_probe($ch['url'], $ua, trim($ch['referer'] ?? ''));
+        }
         // 脚本签名线路返回 302 到 CDN 就是成功（守卫通过、已生成地址），
         // 后面 CDN 连不连得上是播放器的事，不算脚本失败
         if ($scriptSign && $direct['status'] >= 200 && $direct['status'] < 400) $direct['ok'] = true;
@@ -194,7 +208,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         unset($direct['body'], $direct['final_url'], $proxy['body'], $proxy['final_url']);
         $mode = $ch['protect_mode'] ?? 'follow';
         $advice = '';
-        if ($scriptSign) {
+        if ($folderScript) {
+            $advice = $direct['ok']
+                ? '这是 proxy-scripts/ 文件夹脚本，已在服务端执行测试并生成播放地址。订阅里是签名 play 地址，无签名/过期不会执行脚本；脚本本身不用改。'
+                : '这是 proxy-scripts/ 文件夹脚本，执行失败：确认脚本已放进站点 proxy-scripts/ 目录、文件名与线路地址一致，且脚本在服务器上能正常运行。';
+        } elseif ($scriptSign) {
             $advice = $direct['ok']
                 ? '这是脚本签名线路，已带时效签名测试，脚本端守卫校验通过。订阅里是签名 play 地址，播放时自动附加 exp+sign 跳脚本，后台只存基础地址不用改。'
                 : '这是脚本签名线路，已带时效签名测试仍失败：检查脚本同目录 timed-proxy-guard.php 是否放好、timed-proxy-key.php 里的密钥是否与后台系统签名密钥一致（轮换密钥后要同步更新）。';
@@ -212,7 +230,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         proxy_log('ch_test', (int)$ch['id'], 0, $ch['url'], $direct['errno'], $direct['status'], $direct['ms'], $direct['error_cat']);
         echo json_encode(['ok' => true, 'name' => $ch['name'] . ($line ? '（' . line_tag($line) . '线路）' : ''), 'mode' => $mode,
-            'use_proxy' => $scriptSign || channel_use_proxy($ch), 'direct' => $direct, 'proxy' => $proxy, 'advice' => $advice]);
+            'use_proxy' => $folderScript || $scriptSign || channel_use_proxy($ch), 'direct' => $direct, 'proxy' => $proxy, 'advice' => $advice]);
         exit;
     }
 
@@ -271,7 +289,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $linesIn = [];
                 if (is_array($lineUrls)) {
                     foreach ($lineUrls as $i => $u) {
-                        $u = clean_field((string)$u, 2000);
+                        $u = normalize_line_url(clean_field((string)$u, 2000));
                         if ($u === '') continue;
                         if (!valid_stream_url($u)) { flash('第 ' . ($i + 1) . ' 条线路地址格式不对，要以 http://、https://、rtmp:// 等开头', 'err'); $back = 'index.php?r=admin&page=channels#add'; break 2; }
                         $linesIn[] = [
@@ -284,12 +302,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             'referer' => clean_field(($_POST['line_referer'] ?? [])[$i] ?? '', 1000),
                             'sort' => (int)(($_POST['line_sort'] ?? [])[$i] ?? ($i * 10)),
                             'enabled' => isset(($_POST['line_enabled'] ?? [])[$i]) ? 1 : 0,
-                            'script_sign' => isset(($_POST['line_script_sign'] ?? [])[$i]) ? 1 : 0,
+                            'script_sign' => (isset(($_POST['line_script_sign'] ?? [])[$i]) || is_proxy_script_url($u)) ? 1 : 0,
                         ];
                     }
                 }
                 if (!$linesIn) {
-                    $url = clean_field($_POST['url'] ?? '', 2000);
+                    $url = normalize_line_url(clean_field($_POST['url'] ?? '', 2000));
                     if ($url === '' || !valid_stream_url($url)) { flash('至少填一条线路播放地址（http://、https://、rtmp:// 等开头）', 'err'); $back = 'index.php?r=admin&page=channels#add'; break; }
                     $linesIn[] = ['id' => 0, 'url' => $url, 'operator' => '全网通', 'province' => '全国',
                         'protect_mode' => in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? $_POST['protect_mode'] : 'follow',
@@ -347,6 +365,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $impOp = clean_operator($_POST['operator'] ?? '全网通');
                 $impPr = clean_province($_POST['province'] ?? '全国');
                 $impMode = in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? $_POST['protect_mode'] : 'follow';
+                $impScriptSign = isset($_POST['script_sign']) ? 1 : 0; // 整批脚本签名（外部触电类脚本表导入时打开）
                 $newCh = 0; $merged = 0; $dup = 0;
                 db()->beginTransaction();
                 foreach ($items as $it) {
@@ -358,16 +377,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         else $catId = (int)$c['id'];
                     }
                     $chName = clean_field($it['name'], 100);
-                    $url = clean_field($it['url'], 2000);
+                    $url = normalize_line_url(clean_field($it['url'], 2000));
+                    $lineSign = ($impScriptSign || is_proxy_script_url($url)) ? 1 : 0;
                     // 同分类同名频道自动合并为多线路（再导一份电信表，同名频道挂第二条线路）
                     $exist = q1("SELECT id FROM channels WHERE cat_id=? AND name=? ORDER BY id ASC LIMIT 1", [$catId, $chName]);
                     if ($exist) {
                         $chId = (int)$exist['id'];
-                        if (q1("SELECT id FROM channel_lines WHERE channel_id=? AND url=?", [$chId, $url])) { $dup++; continue; }
+                        $sameLine = q1("SELECT id FROM channel_lines WHERE channel_id=? AND url=?", [$chId, $url]);
+                        if ($sameLine) { // 已有同线路：整批脚本签名同样生效，补开开关
+                            if ($lineSign) ex("UPDATE channel_lines SET script_sign=1 WHERE id=?", [$sameLine['id']]);
+                            $dup++; continue;
+                        }
                         if ($dedupe && q1("SELECT id FROM channel_lines WHERE url=? AND operator=? AND province=?", [$url, $impOp, $impPr])) { $dup++; continue; }
                         $mx = (int)(q1("SELECT COALESCE(MAX(sort),0) m FROM channel_lines WHERE channel_id=?", [$chId])['m'] ?? 0);
-                        ex("INSERT INTO channel_lines(channel_id,url,operator,province,protect_mode,ua,referer,sort,enabled) VALUES(?,?,?,?,?,?,?,?,1)",
-                           [$chId, $url, $impOp, $impPr, $impMode, clean_field($it['ua'], 300), clean_field($it['referer'] ?? '', 1000), $mx + 10]);
+                        ex("INSERT INTO channel_lines(channel_id,url,operator,province,protect_mode,ua,referer,sort,enabled,script_sign) VALUES(?,?,?,?,?,?,?,?,1,?)",
+                           [$chId, $url, $impOp, $impPr, $impMode, clean_field($it['ua'], 300), clean_field($it['referer'] ?? '', 1000), $mx + 10, $lineSign]);
                         $merged++;
                     } else {
                         if ($dedupe && q1("SELECT id FROM channel_lines WHERE url=? AND operator=? AND province=?", [$url, $impOp, $impPr])) { $dup++; continue; }
@@ -375,13 +399,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         ex("INSERT INTO channels(cat_id,name,url,logo,sort,enabled) VALUES(?,?,?,?,?,1)",
                            [$catId, $chName, $url, clean_field($it['logo'], 1000), $mx + 10]);
                         $chId = (int)db()->lastInsertId();
-                        ex("INSERT INTO channel_lines(channel_id,url,operator,province,protect_mode,ua,referer,sort,enabled) VALUES(?,?,?,?,?,?,?,?,1)",
-                           [$chId, $url, $impOp, $impPr, $impMode, clean_field($it['ua'], 300), clean_field($it['referer'] ?? '', 1000), 0]);
+                        ex("INSERT INTO channel_lines(channel_id,url,operator,province,protect_mode,ua,referer,sort,enabled,script_sign) VALUES(?,?,?,?,?,?,?,?,1,?)",
+                           [$chId, $url, $impOp, $impPr, $impMode, clean_field($it['ua'], 300), clean_field($it['referer'] ?? '', 1000), 0, $lineSign]);
                         $newCh++;
                     }
                 }
                 db()->commit();
-                flash("导入完成（{$impPr}{$impOp}）：新频道 $newCh 个，合并为线路 $merged 条，跳过 $skipped 行" . ($dup ? "，重复线路跳过 $dup 条" : ''));
+                flash("导入完成（{$impPr}{$impOp}" . ($impScriptSign ? '，整批脚本签名' : '') . "）：新频道 $newCh 个，合并为线路 $merged 条，跳过 $skipped 行" . ($dup ? "，重复线路跳过 $dup 条" : ''));
                 $back = 'index.php?r=admin&page=channels#list'; break;
             case 'settings_save':
                 set_setting('site_name', trim($_POST['site_name'] ?? '') ?: APP_NAME);

@@ -121,7 +121,7 @@ if ($page === 'channels') {
     foreach ($editLines as $li => $ln) {
         echo '<fieldset class="line-row"><legend>线路 ' . ($li + 1) . ' · ' . h(line_tag($ln)) . '</legend>';
         echo '<input type="hidden" name="line_id[]" value="' . (int)$ln['id'] . '">';
-        echo '<label class="wide">播放地址<input name="line_url[]" value="' . h($ln['url']) . '" placeholder="https://…/index.m3u8"></label>';
+        echo '<label class="wide">播放地址<input name="line_url[]" value="' . h($ln['url']) . '" placeholder="https://…/index.m3u8 或 proxy-scripts/itouchtv.php?id=1197"></label>';
         echo '<label>运营商<select name="line_operator[]">' . operator_options(clean_operator($ln['operator'])) . '</select></label>';
         echo '<label>省份<select name="line_province[]">' . province_options(clean_province($ln['province'])) . '</select></label>';
         $lpm = $ln['protect_mode'] ?? 'follow';
@@ -141,7 +141,7 @@ if ($page === 'channels') {
         echo '</fieldset>';
     }
     echo '</div></div>';
-    echo '<p class="muted wide">订阅按会员运营商过滤频道：全网通会员只看得到有全网通线路的频道，运营商会员能看到该运营商（同省或全国）单播频道 + 全网通频道，其它运营商/省份的单播频道不显示，分类下频道全被过滤时分类也不出现。可见线路内选线优先级：同省同运营商 &gt; 同运营商全国 &gt; 同省全网通 &gt; 全网通全国。运营商单播线路（联通/电信/移动）只认网内地址，代理模式选「强制跳转」：订阅是签名地址，打开立即 302 让播放器在网内直连，秒开；公网全网通线路想防盗选「强制代理」。线路没强制设置时跟随所在分类，分类也没设才看全局。udpxy 组播地址（/udp/239.x.x.x:端口）是 TS 流没有播放列表，轻量模式自动 302；全代理转发整条流双倍吃带宽。触电类 PHP 代理脚本线路（地址形如 php/itouchtv.php?id=xxx，打开生成带时效 CDN 地址）：打开该线路的「脚本签名」开关，后台只填脚本基础地址永不改；订阅里是签名 play 地址，播放时系统自动附加时效签名（默认 6 小时）跳脚本，脚本端放守卫文件校验，无签名/过期/改参数一律 403。守卫下载和部署步骤在「设置 → 防盗与代理」。</p>';
+    echo '<p class="muted wide">订阅按会员运营商过滤频道：全网通会员只看得到有全网通线路的频道，运营商会员能看到该运营商（同省或全国）单播频道 + 全网通频道，其它运营商/省份的单播频道不显示，分类下频道全被过滤时分类也不出现。可见线路内选线优先级：同省同运营商 &gt; 同运营商全国 &gt; 同省全网通 &gt; 全网通全国。运营商单播线路（联通/电信/移动）只认网内地址，代理模式选「强制跳转」：订阅是签名地址，打开立即 302 让播放器在网内直连，秒开；公网全网通线路想防盗选「强制代理」。线路没强制设置时跟随所在分类，分类也没设才看全局。udpxy 组播地址（/udp/239.x.x.x:端口）是 TS 流没有播放列表，轻量模式自动 302；全代理转发整条流双倍吃带宽。触电类 PHP 代理脚本两种用法：①把原始脚本放进站点 proxy-scripts/ 文件夹（不用改脚本），线路地址填 proxy-scripts/itouchtv.php?id=1197，自动签名：订阅是签名 play 地址，验签后系统服务端执行脚本生成播放地址，无签名/过期不执行；②脚本在外部地址，打开该线路「脚本签名」开关，播放时自动附加时效签名（默认 6 小时）跳脚本，脚本端放守卫校验。已放置脚本清单和宝塔禁止直接访问的配置在「设置 → 防盗与代理」。</p>';
     echo '<div><button class="btn btn-primary morph" type="submit">保存频道</button> ';
     echo '<a class="btn" href="index.php?r=admin&page=channels#list" data-tab-go="channels:list">取消</a>';
     echo '</div></form></section>'; tab_panel_close();
@@ -205,11 +205,13 @@ if ($page === 'channels') {
 if ($page === 'import') {
     echo '<section class="card rise"><h2>批量导入频道</h2><p class="muted">粘贴 txt 或 m3u 文本，自动识别。txt 用「分类,#genre#」分段；m3u 读 group-title 和 tvg-logo。没有的分类会自动建。</p>';
     echo '<form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="import">';
-    echo '<label>频道文本<textarea name="text" rows="14" required placeholder="央视,#genre#&#10;CCTV1 综合,https://example.com/cctv1.m3u8&#10;&#10;或 m3u：&#10;#EXTM3U&#10;#EXTINF:-1 group-title=&quot;央视&quot;,CCTV1 综合&#10;https://example.com/cctv1.m3u8"></textarea></label>';
+    echo '<label>频道文本<textarea name="text" rows="14" required placeholder="央视,#genre#&#10;CCTV1 综合,https://example.com/cctv1.m3u8&#10;广东卫视,proxy-scripts/itouchtv.php?id=1197&#10;&#10;或 m3u：&#10;#EXTM3U&#10;#EXTINF:-1 group-title=&quot;央视&quot;,CCTV1 综合&#10;https://example.com/cctv1.m3u8"></textarea></label>';
     echo '<div class="form-grid"><label>整批线路运营商（导入广东联通单播表就选联通）<select name="operator">' . operator_options('全网通') . '</select></label>';
     echo '<label>整批线路省份<select name="province">' . province_options('全国') . '</select></label>';
     echo '<label>整批线路代理模式<select name="protect_mode"><option value="follow">跟随分类/全局</option><option value="redirect">强制跳转（单播表选这个）</option><option value="proxy">强制代理</option><option value="direct">强制直连</option></select></label></div>';
     echo '<p class="muted">同分类同名频道会自动合并为多线路：先导全网通表，再导广东联通表，同名频道就挂上第二条广东联通线路，不会重复建频道。会员订阅按自己绑定的运营商/省份过滤频道并选线：全网通会员看不到单播频道，运营商会员看到单播+全网通频道。</p>';
+    echo '<p class="muted">触电类 PHP 脚本频道两种用法：①脚本放在站点 <code>proxy-scripts/</code> 文件夹里（原始脚本不用改），导入地址填 <code>proxy-scripts/itouchtv.php?id=1197</code>，自动签名、不用开下面开关；②脚本在外部地址（如 http://你的IP/itouchtv.php?id=1197），打开下面「整批脚本签名」开关，脚本端需放守卫文件校验。两种都是订阅出签名地址、后台只存基础地址永不手动改。</p>';
+    echo '<label class="switch-label">整批脚本签名（外部 PHP 代理脚本表打开；proxy-scripts/ 文件夹地址自动签名不用开）<label class="jelly"><input type="checkbox" name="script_sign"><span></span></label></label>';
     echo '<label class="switch-label">重复线路跳过<label class="jelly"><input type="checkbox" name="dedupe" checked><span></span></label></label>';
     echo '<button class="btn btn-primary morph" type="submit">开始导入</button></form></section>';
 }
@@ -367,7 +369,20 @@ if ($page === 'settings') {
     echo '</div></div>'; tab_panel_close();
     echo '<button class="btn btn-primary morph" type="submit">保存设置</button></form>';
     tab_panel_open('settings', 'protect', 'site');
-    echo '<div class="palette-field"><span class="palette-title">脚本代理时效签名（触电类 PHP 脚本）</span>';
+    echo '<div class="palette-field"><span class="palette-title">proxy-scripts/ 文件夹脚本（推荐，脚本不用改）</span>';
+    echo '<p class="muted">把正常 PHP 代理源码（如触电 itouchtv.php，未修改、能直接播放那种）用宝塔文件管理放进站点目录 <code>proxy-scripts/</code> 文件夹，频道线路地址填 <code>proxy-scripts/itouchtv.php?id=1197</code> 就行：订阅自动出签名 play 地址，验签（会员/频道/线路/时效默认 6 小时）后系统才在服务端执行脚本生成播放地址；无签名、过期、改参数一律拒绝且不执行脚本。不用改脚本、不用部署守卫和密钥。批量导入填这种地址也自动签名。</p>';
+    $scripts = list_proxy_scripts();
+    if ($scripts) {
+        echo '<div class="table-wrap"><table><thead><tr><th>已放置脚本</th><th>大小</th><th>修改时间</th><th>线路地址填法</th></tr></thead><tbody>';
+        foreach ($scripts as $sc) echo '<tr><td>' . h($sc['name']) . '</td><td>' . number_format($sc['size']) . ' 字节</td><td>' . date('Y-m-d H:i:s', $sc['mtime']) . '</td><td><code>proxy-scripts/' . h($sc['name']) . '?id=频道参数</code></td></tr>';
+        echo '</tbody></table></div>';
+    } else {
+        echo '<p class="muted">proxy-scripts/ 里还没有脚本。把 itouchtv.php 这类原始脚本放进去，刷新本页就能看到清单。</p>';
+    }
+    echo '<p class="muted">禁止直接访问（双保险）：Apache 靠文件夹内 .htaccess 已挡；宝塔 Nginx 要在站点配置里加一段（宝塔 → 网站 → 设置 → 配置文件，放在 server { } 里，保存后重载）：</p>';
+    echo '<p><code>location ^~ /proxy-scripts/ { deny all; }</code></p>';
+    echo '<p class="muted">加好后浏览器直接打开 你的域名/proxy-scripts/itouchtv.php?id=1197 应返回 403；正常播放走订阅签名地址不受影响（系统是服务端执行脚本，不走网址）。在线升级不会覆盖你放进去的脚本。</p></div>';
+    echo '<div class="palette-field"><span class="palette-title">外部脚本时效签名（脚本不在本站时用）</span>';
     echo '<p class="muted">线路打开「脚本签名」后，后台只存脚本基础地址（如 php/itouchtv.php?id=xxx）永不手动改；订阅里是签名 play 地址，播放时系统自动附加 exp+sign（与代理地址共用同一把系统签名密钥、同一有效期）跳脚本。脚本端部署三步：①下载守卫 timed-proxy-guard.php 放到代理脚本同目录；②下载密钥文件模板 timed-proxy-key.php 放同目录，把下面显示的系统签名密钥填进去；③代理脚本最开头加一行 require __DIR__ . \'/timed-proxy-guard.php\';。之后无签名、过期、改 id 等参数一律 403，不生成 CDN 地址。列表模式（?list）同样要签名，守卫里有 timed_proxy_signed_url() 给列表输出的每条地址签名。</p>';
     echo '<p><a class="btn" href="index.php?r=download_guard">下载脚本守卫 timed-proxy-guard.php</a> '
         . '<a class="btn" href="index.php?r=download_key_template">下载密钥文件模板 timed-proxy-key.php</a></p>';

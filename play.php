@@ -73,6 +73,23 @@ if ($channelId > 0) {
     // 脚本签名线路（触电类 PHP 代理脚本）：验签后 302 到脚本基础地址并自动附加
     // exp+sign（共用系统签名密钥，有效期同代理地址默认 6 小时），脚本端守卫校验后
     // 才生成 CDN 地址。后台只存基础地址，过期下次拉订阅自动换新，永不手动改。
+    // proxy-scripts/ 文件夹脚本：签名已验（会员/频道/线路/时效），服务端 include 执行
+    // 原始脚本（不用改脚本），捕获其 302/输出给播放器。无签名到不了这里，脚本不执行。
+    if (is_proxy_script_url($url)) {
+        $res = run_proxy_script($url);
+        if ($res['location'] !== '' && preg_match('#^https?://#i', $res['location'])) {
+            header('Location: ' . $res['location'], true, 302);
+            exit;
+        }
+        if ($res['ok'] && $res['body'] !== '') {
+            http_response_code($res['code'] >= 200 && $res['code'] < 400 ? $res['code'] : 200);
+            header('Content-Type: ' . ($res['content_type'] !== '' ? $res['content_type'] : 'application/vnd.apple.mpegurl; charset=utf-8'));
+            echo $res['body'];
+            exit;
+        }
+        proxy_log('script_fail', $channelId, (int)$m['id'], 'proxy-scripts/' . $res['file'], 0, $res['code'], 0, 'script');
+        play_fail(502, '频道脚本暂时无法生成播放地址，请稍后重试');
+    }
     if (!empty($line['script_sign']) && preg_match('#^https?://#i', $url)) {
         header('Location: ' . script_signed_url($url), true, 302);
         exit;

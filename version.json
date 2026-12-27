@@ -1,5 +1,5 @@
 {
-  "version": "1.3.11",
-  "url": "https://img.sdjy.eu.org/iptv-system/iptv-manager-v1.3.11.zip",
-  "notes": "线路加「脚本签名」开关：触电类 PHP 代理脚本后台只存基础地址，播放时自动附加时效签名（共用系统密钥，默认6小时）；设置防盗页可下载脚本守卫和密钥模板"
+  "version": "1.3.12",
+  "url": "https://img.sdjy.eu.org/iptv-system/iptv-manager-v1.3.12.zip",
+  "notes": "proxy-scripts/ 文件夹脚本：原始 PHP 代理脚本放进文件夹、线路填 proxy-scripts/itouchtv.php?id=xxx 自动签名播放，不用改脚本不用部署守卫；批量导入加整批脚本签名开关。宝塔 Nginx 需加 location ^~ /proxy-scripts/ { deny all; } 禁止直接访问"
 }
