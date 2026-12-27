@@ -1,4 +1,4 @@
-// IPTV 管理系统 v1.1.1 前端：流体高亮、形变提交、长按删除、复制、toast
+// IPTV 管理系统 v1.1.2 前端：流体高亮、形变提交、长按删除、复制、toast
 (function () {
   // toast 自动消失
   var toast = document.getElementById('toast');
@@ -38,6 +38,8 @@
     else document.body.classList.toggle('sb-collapsed');
     setTimeout(function () { window.dispatchEvent(new Event('resize')); }, 320);
   });
+  var backdrop = document.getElementById('sbBackdrop');
+  if (backdrop) backdrop.addEventListener('click', function () { document.body.classList.remove('sb-open'); });
 
   // 形变提交：点击后按钮变「处理中…」防重复提交
   document.querySelectorAll('form').forEach(function (f) {
@@ -159,6 +161,33 @@
     radio.addEventListener('change', function () {
       var vars = JSON.parse(radio.closest('.palette-choice').dataset.vars);
       Object.keys(vars).forEach(function (k) { document.documentElement.style.setProperty(k, vars[k]); });
+    });
+  });
+})();
+
+// v1.1.2：登录页标签切换（登录/注册/管理员，无 JS 时走链接跳转）
+(function () {
+  var tabs = document.querySelectorAll('[data-auth-tab]');
+  if (!tabs.length) return;
+  function show(name) {
+    document.querySelectorAll('[data-auth-panel]').forEach(function (p) {
+      var on = p.dataset.authPanel === name;
+      p.hidden = !on;
+      p.classList.toggle('on', on);
+    });
+    document.querySelectorAll('#loginTabs .tab').forEach(function (t) {
+      t.classList.toggle('active', t.dataset.authTab === name);
+    });
+    document.querySelectorAll('.auth-admin-link a').forEach(function (a) {
+      a.hidden = name === 'admin' ? a.dataset.authTab === 'admin' : a.dataset.authTab !== 'admin';
+    });
+    window.dispatchEvent(new Event('resize')); // 让流体高亮滑到新标签
+  }
+  tabs.forEach(function (t) {
+    t.addEventListener('click', function (e) {
+      e.preventDefault();
+      show(t.dataset.authTab);
+      history.replaceState(null, '', t.getAttribute('href'));
     });
   });
 })();

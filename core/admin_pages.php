@@ -368,7 +368,7 @@ if ($page === 'upgrade') {
             . '<button class="btn" type="submit" name="a" value="upgrade_upload">上传并升级</button></form>';
         echo '<h3>从服务器本地文件升级</h3><p class="muted">浏览器上传被防火墙拦截时用：先用宝塔文件管理把新版 zip 传到站点根目录或 data/，再填文件名。</p>'
             . '<form method="post" class="form form-inline" data-confirm="确定用服务器上的这个压缩包升级？旧程序会自动备份。">' . csrf_field()
-            . '<label>zip 文件名<input name="local_file" required placeholder="如 iptv-manager-v1.1.1.zip"></label>'
+            . '<label>zip 文件名<input name="local_file" required placeholder="如 iptv-manager-v1.1.2.zip"></label>'
             . '<button class="btn" type="submit" name="a" value="upgrade_local">从本地文件升级</button></form>';
     }
     echo '</section>';

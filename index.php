@@ -332,33 +332,43 @@ if (!$hasAdmin) {
     echo '<label>管理员用户名<input name="username" required autocomplete="username"></label>';
     echo '<label>密码（至少 6 位）<input type="password" name="password" required autocomplete="new-password"></label>';
     echo '<button class="btn btn-primary morph" type="submit">创建管理员</button></form>';
-    echo '<p class="foot">v' . APP_VERSION . '</p></div></div>';
+    echo '<p class="foot">v' . APP_VERSION . ' · 开发者 ' . APP_AUTHOR . '</p></div></div>';
     layout_foot(); exit;
 }
 
 if ($r === 'login' || $r === 'register' || $r === '') {
     if ($r === '' && admin()) redirect('index.php?r=admin');
     if ($r === '' && member()) redirect('index.php?r=member');
-    $tab = $_GET['tab'] ?? 'member';
-    layout_head($r === 'register' ? '注册' : '登录');
-    echo '<div class="auth-wrap"><div class="auth-card rise"><h1>' . h($siteName) . '</h1>';
-    if ($r === 'register') {
-        echo '<p class="muted">注册会员账号，之后用卡密兑换开通</p><form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="member_register">';
-        echo '<label>用户名<input name="username" required autocomplete="username"></label>';
-        echo '<label>密码（至少 6 位）<input type="password" name="password" required autocomplete="new-password"></label>';
-        echo '<button class="btn btn-primary morph" type="submit">注册</button></form>';
-        echo '<p class="muted center">已有账号？<a href="index.php?r=login">去登录</a></p>';
-    } else {
-        echo '<div class="tabs" id="loginTabs"><span class="glider"></span>';
-        echo '<a class="tab' . ($tab === 'member' ? ' active' : '') . '" href="index.php?r=login&tab=member">会员登录</a>';
-        echo '<a class="tab' . ($tab === 'admin' ? ' active' : '') . '" href="index.php?r=login&tab=admin">管理员登录</a></div>';
-        echo '<form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="' . ($tab === 'admin' ? 'admin_login' : 'member_login') . '">';
-        echo '<label>用户名<input name="username" required autocomplete="username"></label>';
-        echo '<label>密码<input type="password" name="password" required autocomplete="current-password"></label>';
-        echo '<button class="btn btn-primary morph" type="submit">登录</button></form>';
-        if ($tab !== 'admin') echo '<p class="muted center">还没有账号？<a href="index.php?r=register">注册会员</a></p>';
-    }
-    echo '<p class="foot">v' . APP_VERSION . '</p></div></div>';
+    // 登录六式第 6 式「标签切换」：顶部 登录/注册 标签切换表单，管理员登录保留底部入口
+    $authTab = $r === 'register' ? 'register' : ((($_GET['tab'] ?? '') === 'admin') ? 'admin' : 'login');
+    layout_head($authTab === 'register' ? '注册' : '登录');
+    echo '<div class="auth-wrap"><div class="auth-deco" aria-hidden="true"><i></i><i></i><i></i></div>';
+    echo '<div class="auth-card rise"><div class="auth-brand"><span class="auth-logo"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></span>';
+    echo '<h1>' . h($siteName) . '</h1><p class="muted">直播订阅 · 会员中心</p></div>';
+    echo '<div class="tabs auth-tabs" id="loginTabs"><span class="glider"></span>';
+    echo '<a class="tab' . ($authTab === 'login' ? ' active' : '') . '" data-auth-tab="login" href="index.php?r=login">登录</a>';
+    echo '<a class="tab' . ($authTab === 'register' ? ' active' : '') . '" data-auth-tab="register" href="index.php?r=register">注册</a></div>';
+    // 会员登录
+    echo '<div class="auth-panel' . ($authTab === 'login' ? ' on' : '') . '" data-auth-panel="login"' . ($authTab === 'login' ? '' : ' hidden') . '>';
+    echo '<form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="member_login">';
+    echo '<label>用户名<input name="username" required autocomplete="username" placeholder="会员用户名"></label>';
+    echo '<label>密码<input type="password" name="password" required autocomplete="current-password" placeholder="密码"></label>';
+    echo '<button class="btn btn-primary morph" type="submit">登录</button></form></div>';
+    // 会员注册
+    echo '<div class="auth-panel' . ($authTab === 'register' ? ' on' : '') . '" data-auth-panel="register"' . ($authTab === 'register' ? '' : ' hidden') . '>';
+    echo '<p class="muted auth-hint">注册会员账号，之后用卡密兑换开通</p><form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="member_register">';
+    echo '<label>用户名<input name="username" required autocomplete="username" placeholder="2-20 位字母/数字/中文"></label>';
+    echo '<label>密码（至少 6 位）<input type="password" name="password" required autocomplete="new-password" placeholder="设置密码"></label>';
+    echo '<button class="btn btn-primary morph" type="submit">注册</button></form></div>';
+    // 管理员登录
+    echo '<div class="auth-panel' . ($authTab === 'admin' ? ' on' : '') . '" data-auth-panel="admin"' . ($authTab === 'admin' ? '' : ' hidden') . '>';
+    echo '<p class="muted auth-hint">管理员登录</p><form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="admin_login">';
+    echo '<label>管理员用户名<input name="username" required autocomplete="username"></label>';
+    echo '<label>密码<input type="password" name="password" required autocomplete="current-password"></label>';
+    echo '<button class="btn btn-primary morph" type="submit">管理员登录</button></form></div>';
+    echo '<p class="auth-admin-link"><a href="index.php?r=login&tab=admin" data-auth-tab="admin"' . ($authTab === 'admin' ? ' hidden' : '') . '>管理员登录</a>';
+    echo '<a href="index.php?r=login" data-auth-tab="login"' . ($authTab === 'admin' ? '' : ' hidden') . '>← 返回会员登录</a></p>';
+    echo '<p class="foot">v' . APP_VERSION . ' · 开发者 ' . APP_AUTHOR . '</p></div></div>';
     layout_foot(); exit;
 }
 
@@ -387,7 +397,7 @@ if ($r === 'member') {
     echo '<label>原密码<input type="password" name="old" required autocomplete="current-password"></label>';
     echo '<label>新密码<input type="password" name="new" required autocomplete="new-password"></label>';
     echo '<button class="btn morph" type="submit">修改密码</button></form></section>';
-    echo '<p class="foot">v' . APP_VERSION . '</p></div>';
+    echo '<p class="foot">v' . APP_VERSION . ' · 开发者 ' . APP_AUTHOR . '</p></div>';
     layout_foot(); exit;
 }
 
@@ -404,7 +414,7 @@ if ($r === 'admin') {
     if (!isset($titles[$page])) $page = 'dashboard';
     $updateInfo = up_check_update(); // 每次打开后台自动检测新版
     layout_head($titles[$page]);
-    echo '<div class="admin"><aside class="sidebar" id="sidebar"><div class="brand">' . h($siteName) . '<span>v' . APP_VERSION . '</span></div><nav class="side-nav" id="sideNav"><span class="glider"></span>';
+    echo '<div class="admin"><div class="sb-backdrop" id="sbBackdrop"></div><aside class="sidebar" id="sidebar"><div class="brand">' . h($siteName) . '<span>v' . APP_VERSION . '</span></div><nav class="side-nav" id="sideNav"><span class="glider"></span>';
     foreach ($menu as $group => $items) {
         echo '<div class="nav-group">' . h($group) . '</div>';
         foreach ($items as [$key, $label]) {
@@ -413,7 +423,7 @@ if ($r === 'admin') {
             echo '</a>';
         }
     }
-    echo '</nav><div class="side-foot">' . h($adm['username']) . '</div></aside>';
+    echo '</nav><div class="side-foot">' . h($adm['username']) . '<span>开发者 ' . APP_AUTHOR . '</span></div></aside>';
     echo '<main class="main"><header class="topbar"><button class="btn btn-icon" id="collapseBtn" type="button" title="收起/展开侧栏">☰</button>';
     echo '<div class="crumb">后台 / <strong>' . $titles[$page] . '</strong></div>';
     echo '<form class="top-search" method="get"><input type="hidden" name="r" value="admin"><input type="hidden" name="page" value="channels"><input name="q" placeholder="搜频道名…" value="' . h($_GET['q'] ?? '') . '"></form>';
@@ -425,7 +435,7 @@ if ($r === 'admin') {
             . ' <a href="index.php?r=admin&page=upgrade">去升级 →</a></div>';
     }
     require __DIR__ . '/core/admin_pages.php';
-    echo '</div><p class="foot">IPTV 管理系统 v' . APP_VERSION . '</p></main></div>';
+    echo '</div><p class="foot">IPTV 管理系统 v' . APP_VERSION . ' · 开发者 ' . APP_AUTHOR . '</p></main></div>';
     layout_foot(); exit;
 }
 redirect('index.php?r=login');

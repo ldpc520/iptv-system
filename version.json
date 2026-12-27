@@ -1,5 +1,5 @@
 {
-  "version": "1.1.1",
+  "version": "1.1.2",
   "url": "https://gh-proxy.com/https://github.com/ldpc520/iptv-system/archive/refs/heads/main.zip",
-  "notes": "新增 8 组素雅双色主题切换：后台设置里点选即时预览，保存后后台、会员中心和登录页全站生效"
+  "notes": "登录页改版（登录/注册标签切换）、手机自适应逐页复查修复、加上开发者署名"
 }
