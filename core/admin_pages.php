@@ -113,7 +113,7 @@ if ($page === 'channels') {
     echo '<label class="switch-label">启用<label class="jelly"><input type="checkbox" name="enabled" ' . (!$edit || $edit['enabled'] ? 'checked' : '') . '><span></span></label></label>';
     // 线路编辑器：一个频道多条线路，按运营商/省份定向。订阅按会员宽带自动选一条。
     $editLines = $edit ? q("SELECT * FROM channel_lines WHERE channel_id=? ORDER BY sort ASC,id ASC", [$edit['id']]) : [];
-    if (!$editLines) $editLines = [['id' => 0, 'url' => '', 'operator' => '全网通', 'province' => '全国', 'protect_mode' => 'follow', 'ua' => '', 'referer' => '', 'sort' => 0, 'enabled' => 1]];
+    if (!$editLines) $editLines = [['id' => 0, 'url' => '', 'operator' => '全网通', 'province' => '全国', 'protect_mode' => 'follow', 'ua' => '', 'referer' => '', 'sort' => 0, 'enabled' => 1, 'script_sign' => 0]];
     echo '<div class="wide lines-box"><div class="lines-head"><strong>线路（' . count($editLines) . ' 条）</strong>'
         . '<span class="muted">广东联通用户走广东联通线路，电信/移动同理；没匹配走全网通。单播线路代理模式选「强制跳转」秒开。</span>'
         . '<button class="btn btn-sm" type="button" id="addLineBtn">+ 添加线路</button></div>';
@@ -134,13 +134,14 @@ if ($page === 'channels') {
         echo '<label>UA（可选）<input name="line_ua[]" value="' . h($ln['ua']) . '" placeholder="留空用全局 UA"></label>';
         echo '<label>Referer（可选）<input name="line_referer[]" value="' . h($ln['referer']) . '" placeholder="源站防盗链要求时填"></label>';
         echo '<label class="switch-label">启用<label class="jelly"><input type="checkbox" name="line_enabled[' . $li . ']" value="1" ' . ($ln['enabled'] ? 'checked' : '') . '><span></span></label></label>';
+        echo '<label class="switch-label">脚本签名<label class="jelly"><input type="checkbox" name="line_script_sign[' . $li . ']" value="1" ' . (!empty($ln['script_sign']) ? 'checked' : '') . '><span></span></label></label>';
         echo '<div class="line-ops">';
         if ($edit && (int)$ln['id'] > 0) echo '<button class="btn btn-sm" type="button" data-ch-test="' . $edit['id'] . '" data-line-test="' . (int)$ln['id'] . '" data-ch-name="' . h($edit['name']) . '">测试这条线路</button>';
         echo '<button class="btn btn-sm btn-danger" type="button" data-remove-line>删除线路</button></div>';
         echo '</fieldset>';
     }
     echo '</div></div>';
-    echo '<p class="muted wide">订阅按会员运营商过滤频道：全网通会员只看得到有全网通线路的频道，运营商会员能看到该运营商（同省或全国）单播频道 + 全网通频道，其它运营商/省份的单播频道不显示，分类下频道全被过滤时分类也不出现。可见线路内选线优先级：同省同运营商 &gt; 同运营商全国 &gt; 同省全网通 &gt; 全网通全国。运营商单播线路（联通/电信/移动）只认网内地址，代理模式选「强制跳转」：订阅是签名地址，打开立即 302 让播放器在网内直连，秒开；公网全网通线路想防盗选「强制代理」。线路没强制设置时跟随所在分类，分类也没设才看全局。udpxy 组播地址（/udp/239.x.x.x:端口）是 TS 流没有播放列表，轻量模式自动 302；全代理转发整条流双倍吃带宽。</p>';
+    echo '<p class="muted wide">订阅按会员运营商过滤频道：全网通会员只看得到有全网通线路的频道，运营商会员能看到该运营商（同省或全国）单播频道 + 全网通频道，其它运营商/省份的单播频道不显示，分类下频道全被过滤时分类也不出现。可见线路内选线优先级：同省同运营商 &gt; 同运营商全国 &gt; 同省全网通 &gt; 全网通全国。运营商单播线路（联通/电信/移动）只认网内地址，代理模式选「强制跳转」：订阅是签名地址，打开立即 302 让播放器在网内直连，秒开；公网全网通线路想防盗选「强制代理」。线路没强制设置时跟随所在分类，分类也没设才看全局。udpxy 组播地址（/udp/239.x.x.x:端口）是 TS 流没有播放列表，轻量模式自动 302；全代理转发整条流双倍吃带宽。触电类 PHP 代理脚本线路（地址形如 php/itouchtv.php?id=xxx，打开生成带时效 CDN 地址）：打开该线路的「脚本签名」开关，后台只填脚本基础地址永不改；订阅里是签名 play 地址，播放时系统自动附加时效签名（默认 6 小时）跳脚本，脚本端放守卫文件校验，无签名/过期/改参数一律 403。守卫下载和部署步骤在「设置 → 防盗与代理」。</p>';
     echo '<div><button class="btn btn-primary morph" type="submit">保存频道</button> ';
     echo '<a class="btn" href="index.php?r=admin&page=channels#list" data-tab-go="channels:list">取消</a>';
     echo '</div></form></section>'; tab_panel_close();
@@ -366,6 +367,13 @@ if ($page === 'settings') {
     echo '</div></div>'; tab_panel_close();
     echo '<button class="btn btn-primary morph" type="submit">保存设置</button></form>';
     tab_panel_open('settings', 'protect', 'site');
+    echo '<div class="palette-field"><span class="palette-title">脚本代理时效签名（触电类 PHP 脚本）</span>';
+    echo '<p class="muted">线路打开「脚本签名」后，后台只存脚本基础地址（如 php/itouchtv.php?id=xxx）永不手动改；订阅里是签名 play 地址，播放时系统自动附加 exp+sign（与代理地址共用同一把系统签名密钥、同一有效期）跳脚本。脚本端部署三步：①下载守卫 timed-proxy-guard.php 放到代理脚本同目录；②下载密钥文件模板 timed-proxy-key.php 放同目录，把下面显示的系统签名密钥填进去；③代理脚本最开头加一行 require __DIR__ . \'/timed-proxy-guard.php\';。之后无签名、过期、改 id 等参数一律 403，不生成 CDN 地址。列表模式（?list）同样要签名，守卫里有 timed_proxy_signed_url() 给列表输出的每条地址签名。</p>';
+    echo '<p><a class="btn" href="index.php?r=download_guard">下载脚本守卫 timed-proxy-guard.php</a> '
+        . '<a class="btn" href="index.php?r=download_key_template">下载密钥文件模板 timed-proxy-key.php</a></p>';
+    echo '<label>系统签名密钥（填到脚本同目录 timed-proxy-key.php，不要外发、不要进仓库）'
+        . '<input readonly value="' . h(server_secret()) . '" onclick="this.select()"></label>';
+    echo '<p class="muted">密钥文件直接访问只执行 return、不输出内容；保险起见再禁掉它：Nginx 加 location = /php/timed-proxy-key.php { deny all; }（路径换成你的脚本目录），Apache 在该目录 .htaccess 加 &lt;Files "timed-proxy-key.php"&gt;Require all denied&lt;/Files&gt;。轮换下面这把签名密钥后，脚本端 timed-proxy-key.php 要同步更新，否则脚本地址全部 403。</p></div>';
     echo '<form method="post" class="inline-form" data-confirm="轮换签名密钥后，所有已发出的代理播放地址和分片地址立即失效，会员重新拉订阅即可恢复。确定轮换？">' . csrf_field()
         . '<input type="hidden" name="a" value="rotate_server_secret">'
         . '<button class="btn btn-danger" type="submit">轮换签名密钥（旧代理地址立即全失效）</button></form>';

@@ -70,6 +70,13 @@ if (member_ip_over_limit($m)) play_fail(403, '该订阅使用的 IP 数已达上
 if ($channelId > 0) {
     ex("UPDATE members SET play_count=play_count+1, last_play_at=?, last_play_ip=? WHERE id=?", [now(), client_ip(), $m['id']]);
     ex("INSERT INTO play_logs(member_id,channel_id,ip,created_at) VALUES(?,?,?,?)", [$m['id'], $channelId, client_ip(), now()]);
+    // 脚本签名线路（触电类 PHP 代理脚本）：验签后 302 到脚本基础地址并自动附加
+    // exp+sign（共用系统签名密钥，有效期同代理地址默认 6 小时），脚本端守卫校验后
+    // 才生成 CDN 地址。后台只存基础地址，过期下次拉订阅自动换新，永不手动改。
+    if (!empty($line['script_sign']) && preg_match('#^https?://#i', $url)) {
+        header('Location: ' . script_signed_url($url), true, 302);
+        exit;
+    }
     // 强制跳转：不抓列表，校验签名/会员后直接 302 真实源，播放器直连（单播源用这个）
     if (effective_protect_mode($ch, $ch['cat_protect_mode'] ?? 'follow', $line ?? null) === 'redirect' && preg_match('#^https?://#i', $url)) {
         header('Location: ' . $url, true, 302);

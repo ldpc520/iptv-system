@@ -203,7 +203,7 @@ function proxy_probe(string $url, string $ua, string $referer): array {
         // 证书错误 -> 降级不校验重试（设置允许时）
         if (proxy_tls_errno($errno) && !$insecure && setting('proxy_tls_fallback', '1') === '1') { $insecure = true; continue; }
         // 连接类失败 -> 重试一次
-        if (proxy_retryable($errno) && $attempt === 0 && !($lightMode && $errno === 28)) continue;
+        if (proxy_retryable($errno) && $attempt === 0) continue;
         break;
     }
     [$cat, $msg] = proxy_error_info($result['errno'], $result['status']);
@@ -293,7 +293,7 @@ function proxy_serve(string $url, string $ua, string $referer, callable $segUrl,
             }
             // 播放列表抓一半失败：还没输出，可重试
             if (proxy_tls_errno($errno) && !$insecure && setting('proxy_tls_fallback', '1') === '1') { $insecure = true; continue; }
-            if (proxy_retryable($errno) && $attempt === 0 && !($lightMode && $errno === 28)) continue;
+            if (proxy_retryable($errno) && $attempt === 0) continue;
             return $last;
         }
         if ($mode === 'stream' && $lightMode && $status >= 200 && $status < 400) {
@@ -305,7 +305,7 @@ function proxy_serve(string $url, string $ua, string $referer, callable $segUrl,
         // 还没输出任何字节：HTTP 错误或连接失败，决定重试还是报错
         if ($status >= 400) return $last;
         if (proxy_tls_errno($errno) && !$insecure && setting('proxy_tls_fallback', '1') === '1') { $insecure = true; continue; }
-        if (proxy_retryable($errno) && $attempt === 0 && !($lightMode && $errno === 28)) continue;
+        if (proxy_retryable($errno) && $attempt === 0) continue;
         if ($errno === 0 && $status >= 200 && $status < 300) {
             // 源站 200 但没给数据（空响应）
             return [52, $status, $ms];

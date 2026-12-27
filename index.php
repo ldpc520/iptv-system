@@ -173,9 +173,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $line = q1("SELECT * FROM channel_lines WHERE channel_id=? ORDER BY enabled DESC,sort ASC,id ASC LIMIT 1", [$ch['id']]);
         }
         if ($line) { $ch['url'] = $line['url']; $ch['ua'] = $line['ua']; $ch['referer'] = $line['referer']; $ch['protect_mode'] = $line['protect_mode']; }
+        // 脚本签名线路带时效签名测（不带签名脚本端守卫会 403，测出来是假失败）
+        $scriptSign = !empty($line['script_sign']);
+        if ($scriptSign && preg_match('#^https?://#i', $ch['url'])) $ch['url'] = script_signed_url($ch['url']);
         $ua = trim($ch['ua']) !== '' ? trim($ch['ua']) : trim(setting('global_ua'));
         if ($ua === '') $ua = 'Mozilla/5.0';
         $direct = proxy_probe($ch['url'], $ua, trim($ch['referer'] ?? ''));
+        // 脚本签名线路返回 302 到 CDN 就是成功（守卫通过、已生成地址），
+        // 后面 CDN 连不连得上是播放器的事，不算脚本失败
+        if ($scriptSign && $direct['status'] >= 200 && $direct['status'] < 400) $direct['ok'] = true;
         // 代理链路：同一抓取 + 若是播放列表则实际重写一遍数分片，验证签名地址生成
         $proxy = $direct;
         if ($direct['ok'] && $direct['is_playlist']) {
@@ -188,7 +194,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         unset($direct['body'], $direct['final_url'], $proxy['body'], $proxy['final_url']);
         $mode = $ch['protect_mode'] ?? 'follow';
         $advice = '';
-        if (channel_is_stream_url($ch['url'])) {
+        if ($scriptSign) {
+            $advice = $direct['ok']
+                ? '这是脚本签名线路，已带时效签名测试，脚本端守卫校验通过。订阅里是签名 play 地址，播放时自动附加 exp+sign 跳脚本，后台只存基础地址不用改。'
+                : '这是脚本签名线路，已带时效签名测试仍失败：检查脚本同目录 timed-proxy-guard.php 是否放好、timed-proxy-key.php 里的密钥是否与后台系统签名密钥一致（轮换密钥后要同步更新）。';
+        } elseif (channel_is_stream_url($ch['url'])) {
             $advice = '这是 TS 组播/flv 直播流（udpxy /udp/ 形式），没有 m3u8 播放列表：轻量模式订阅里是签名地址，播放时服务器校验后 302 跳真实源、不转发不吃带宽；全代理会转发整条流，双倍吃带宽，只有明确需要藏源时才选。';
         }
         if ($advice === '' && !$direct['ok'] && in_array($direct['error_cat'], ['timeout', 'connect'], true)) {
@@ -202,7 +212,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         proxy_log('ch_test', (int)$ch['id'], 0, $ch['url'], $direct['errno'], $direct['status'], $direct['ms'], $direct['error_cat']);
         echo json_encode(['ok' => true, 'name' => $ch['name'] . ($line ? '（' . line_tag($line) . '线路）' : ''), 'mode' => $mode,
-            'use_proxy' => channel_use_proxy($ch), 'direct' => $direct, 'proxy' => $proxy, 'advice' => $advice]);
+            'use_proxy' => $scriptSign || channel_use_proxy($ch), 'direct' => $direct, 'proxy' => $proxy, 'advice' => $advice]);
         exit;
     }
 
@@ -274,6 +284,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             'referer' => clean_field(($_POST['line_referer'] ?? [])[$i] ?? '', 1000),
                             'sort' => (int)(($_POST['line_sort'] ?? [])[$i] ?? ($i * 10)),
                             'enabled' => isset(($_POST['line_enabled'] ?? [])[$i]) ? 1 : 0,
+                            'script_sign' => isset(($_POST['line_script_sign'] ?? [])[$i]) ? 1 : 0,
                         ];
                     }
                 }
@@ -283,7 +294,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $linesIn[] = ['id' => 0, 'url' => $url, 'operator' => '全网通', 'province' => '全国',
                         'protect_mode' => in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? $_POST['protect_mode'] : 'follow',
                         'ua' => clean_field($_POST['ua'] ?? '', 300), 'referer' => clean_field($_POST['referer'] ?? '', 1000),
-                        'sort' => 0, 'enabled' => 1];
+                        'sort' => 0, 'enabled' => 1, 'script_sign' => 0];
                 }
                 $catId = (int)($_POST['cat_id'] ?? 0);
                 $logo = clean_field($_POST['logo'] ?? '', 1000);
@@ -296,12 +307,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $keepIds = [];
                     foreach ($linesIn as $ln) {
                         if ($ln['id'] > 0 && q1("SELECT id FROM channel_lines WHERE id=? AND channel_id=?", [$ln['id'], $id])) {
-                            ex("UPDATE channel_lines SET url=?,operator=?,province=?,protect_mode=?,ua=?,referer=?,sort=?,enabled=? WHERE id=?",
-                               [$ln['url'], $ln['operator'], $ln['province'], $ln['protect_mode'], $ln['ua'], $ln['referer'], $ln['sort'], $ln['enabled'], $ln['id']]);
+                            ex("UPDATE channel_lines SET url=?,operator=?,province=?,protect_mode=?,ua=?,referer=?,sort=?,enabled=?,script_sign=? WHERE id=?",
+                               [$ln['url'], $ln['operator'], $ln['province'], $ln['protect_mode'], $ln['ua'], $ln['referer'], $ln['sort'], $ln['enabled'], $ln['script_sign'] ?? 0, $ln['id']]);
                             $keepIds[] = $ln['id'];
                         } else {
-                            ex("INSERT INTO channel_lines(channel_id,url,operator,province,protect_mode,ua,referer,sort,enabled) VALUES(?,?,?,?,?,?,?,?,?)",
-                               [$id, $ln['url'], $ln['operator'], $ln['province'], $ln['protect_mode'], $ln['ua'], $ln['referer'], $ln['sort'], $ln['enabled']]);
+                            ex("INSERT INTO channel_lines(channel_id,url,operator,province,protect_mode,ua,referer,sort,enabled,script_sign) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                               [$id, $ln['url'], $ln['operator'], $ln['province'], $ln['protect_mode'], $ln['ua'], $ln['referer'], $ln['sort'], $ln['enabled'], $ln['script_sign'] ?? 0]);
                             $keepIds[] = (int)db()->lastInsertId();
                         }
                     }
@@ -562,6 +573,23 @@ if ($r === 'backup_download' && admin()) {
     header('Content-Disposition: attachment; filename="' . $name . '"');
     header('Content-Length: ' . filesize($path));
     readfile($path);
+    exit;
+}
+// 脚本代理守卫下载（管理员）：守卫文件不含真实密钥，密钥单独填 timed-proxy-key.php
+if ($r === 'download_guard' && admin()) {
+    $path = __DIR__ . '/timed-proxy-guard.php';
+    header('Content-Type: application/x-httpd-php');
+    header('Content-Disposition: attachment; filename="timed-proxy-guard.php"');
+    header('Content-Length: ' . filesize($path));
+    readfile($path);
+    exit;
+}
+if ($r === 'download_key_template' && admin()) {
+    header('Content-Type: application/x-httpd-php');
+    header('Content-Disposition: attachment; filename="timed-proxy-key.php"');
+    echo "<?php\n// 把 IPTV 后台「设置 → 防盗与代理」里显示的系统签名密钥填到引号里。\n"
+        . "// 本文件与 timed-proxy-guard.php、代理脚本放同一目录，不要进仓库、不要外发。\n"
+        . "// 后台轮换签名密钥后，这里要同步更新。\nreturn '在这里填系统签名密钥';\n";
     exit;
 }
 if ($r === 'export_cards' && admin()) {

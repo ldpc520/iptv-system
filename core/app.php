@@ -1,8 +1,8 @@
 <?php
-// IPTV 管理系统 v1.3.10 核心：数据库、会话、工具函数
+// IPTV 管理系统 v1.3.11 核心：数据库、会话、工具函数
 declare(strict_types=1);
 date_default_timezone_set('Asia/Shanghai');
-define('APP_VERSION', '1.3.10');
+define('APP_VERSION', '1.3.11');
 define('APP_AUTHOR', '风语轮迹');
 define('APP_NAME', 'IPTV 管理系统');
 
@@ -79,6 +79,9 @@ function db(): PDO {
     // v1.3.7 频道多线路：一个频道多条线路，按运营商/省份定向选线。
     // 分类仍是内容分类（央视/卫视），运营商维度放线路标签，不重复建频道。
     $pdo->exec("CREATE TABLE IF NOT EXISTS channel_lines(id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id INTEGER NOT NULL, url TEXT NOT NULL, operator TEXT NOT NULL DEFAULT '全网通', province TEXT NOT NULL DEFAULT '全国', protect_mode TEXT NOT NULL DEFAULT 'follow', ua TEXT NOT NULL DEFAULT '', referer TEXT NOT NULL DEFAULT '', sort INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1)");
+    // v1.3.11 线路「脚本签名」：触电类 PHP 代理脚本线路，play.php 跳转时自动附加时效签名
+    $cols = array_column($pdo->query("PRAGMA table_info(channel_lines)")->fetchAll(), 'name');
+    if (!in_array('script_sign', $cols, true)) $pdo->exec("ALTER TABLE channel_lines ADD COLUMN script_sign INTEGER NOT NULL DEFAULT 0");
     $cols = array_column($pdo->query("PRAGMA table_info(members)")->fetchAll(), 'name');
     if (!in_array('operator', $cols, true)) $pdo->exec("ALTER TABLE members ADD COLUMN operator TEXT NOT NULL DEFAULT '全网通'");
     if (!in_array('province', $cols, true)) $pdo->exec("ALTER TABLE members ADD COLUMN province TEXT NOT NULL DEFAULT '全国'");
@@ -273,6 +276,25 @@ function proxy_mode(): string { return setting('proxy_mode', 'light') === 'full'
 function proxy_url_ttl(): int {
     $h = (int)setting('proxy_url_ttl_hours', '6');
     return in_array($h, [1, 6, 12, 24], true) ? $h * 3600 : 21600;
+}
+// 脚本代理时效签名（v1.3.11）：触电类 PHP 脚本基础地址（如 php/itouchtv.php?id=xxx）
+// 后台只存基础地址永不改；play.php 跳转前自动附加 exp+sign，签名覆盖脚本全部原始
+// 参数+exp，与 play 签名共用同一把 server_secret，轮换密钥后脚本旧地址同步失效。
+// 脚本端放 timed-proxy-guard.php 校验（后台设置防盗 TAB 可下载），无签名/过期/篡改 403。
+function script_signed_url(string $base, ?int $exp = null): string {
+    $parts = parse_url($base);
+    if (!$parts || empty($parts['host'])) return $base;
+    $params = [];
+    if (!empty($parts['query'])) parse_str($parts['query'], $params);
+    unset($params['exp'], $params['sign']);
+    $params['exp'] = (string)($exp ?? (time() + proxy_url_ttl()));
+    ksort($params);
+    $params['sign'] = hash_hmac('sha256', http_build_query($params), server_secret());
+    $auth = '';
+    if (!empty($parts['user'])) $auth = $parts['user'] . (isset($parts['pass']) ? ':' . $parts['pass'] : '') . '@';
+    return ($parts['scheme'] ?? 'http') . '://' . $auth . $parts['host']
+        . (isset($parts['port']) ? ':' . $parts['port'] : '') . ($parts['path'] ?? '/')
+        . '?' . http_build_query($params);
 }
 function play_sign(int $memberId, int $channelId, int $lineId = 0): string {
     // 签名绑定会员+频道+线路：订阅选了哪条线路，播放就走哪条，改参数过不了 HMAC
@@ -537,7 +559,10 @@ function build_playlist(string $type, bool $onlyEnabled = true, string $protectM
     if (!empty($byCat[0])) $groups[] = ['未分类', $byCat[0], 'follow'];
 
     $useProxy = function (array $ch, array $line, string $cm) use ($protectMemberId): bool {
-        return $protectMemberId !== '' && preg_match('#^https?://#i', $line['url']) && channel_use_proxy($ch, $cm, $line);
+        // 脚本签名线路订阅里也必须是签名 play 地址（play.php 验签后带时效签名跳脚本），
+        // 即使代理模式是直连也不下发脚本基础地址
+        return $protectMemberId !== '' && preg_match('#^https?://#i', $line['url'])
+            && (!empty($line['script_sign']) || channel_use_proxy($ch, $cm, $line));
     };
     $entryUrl = function (array $ch, array $line, string $cm) use ($protectMemberId, $baseUrl, $useProxy): string {
         if ($useProxy($ch, $line, $cm)) return $baseUrl . 'play.php?sig=' . play_sign((int)$protectMemberId, (int)$ch['id'], (int)$line['id']);

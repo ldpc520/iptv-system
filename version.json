@@ -1,5 +1,5 @@
 {
-  "version": "1.3.10",
-  "url": "https://img.sdjy.eu.org/iptv-system/iptv-manager-v1.3.10.zip",
-  "notes": "会员管理操作列改下拉菜单不再重叠（预览订阅/加天数/禁用/重置/删除），分类操作同样收进下拉；会员中心订阅地址加预览按钮，新窗口打开"
+  "version": "1.3.11",
+  "url": "https://img.sdjy.eu.org/iptv-system/iptv-manager-v1.3.11.zip",
+  "notes": "线路加「脚本签名」开关：触电类 PHP 代理脚本后台只存基础地址，播放时自动附加时效签名（共用系统密钥，默认6小时）；设置防盗页可下载脚本守卫和密钥模板"
 }

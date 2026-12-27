@@ -282,6 +282,8 @@
       if (legend) legend.textContent = '线路 ' + (i + 1);
       var sw = row.querySelector('input[type="checkbox"][name^="line_enabled"]');
       if (sw) sw.name = 'line_enabled[' + i + ']';
+      var ss = row.querySelector('input[type="checkbox"][name^="line_script_sign"]');
+      if (ss) ss.name = 'line_script_sign[' + i + ']';
     });
   }
   var addBtn = document.getElementById('addLineBtn');
@@ -289,7 +291,7 @@
     var rows = list.querySelectorAll('.line-row');
     var clone = rows[rows.length - 1].cloneNode(true);
     clone.querySelectorAll('input').forEach(function (inp) {
-      if (inp.type === 'checkbox') inp.checked = true;
+      if (inp.type === 'checkbox') inp.checked = inp.name.indexOf('line_enabled') === 0; // 新线路默认启用、脚本签名默认关
       else if (inp.name === 'line_id[]') inp.value = '0';
       else if (inp.name === 'line_sort[]') inp.value = String(rows.length * 10);
       else inp.value = '';
