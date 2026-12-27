@@ -40,14 +40,26 @@ if ($page === 'categories') {
     echo '<input type="hidden" name="a" value="cat_save"><input type="hidden" name="id" value="' . (int)($edit['id'] ?? 0) . '">';
     echo '<label>分类名<input name="name" required value="' . h($edit['name'] ?? '') . '" placeholder="如 央视"></label>';
     echo '<label>排序<input type="number" name="sort" value="' . (int)($edit['sort'] ?? 0) . '"></label>';
+    $cpm = $edit['protect_mode'] ?? 'follow';
+    echo '<label>代理模式<select name="protect_mode">'
+        . '<option value="follow"' . ($cpm === 'follow' ? ' selected' : '') . '>跟随全局设置</option>'
+        . '<option value="redirect"' . ($cpm === 'redirect' ? ' selected' : '') . '>强制跳转（整类签名地址直接302，运营商单播选这个）</option>'
+        . '<option value="proxy"' . ($cpm === 'proxy' ? ' selected' : '') . '>强制代理（整类真实源不下发）</option>'
+        . '<option value="direct"' . ($cpm === 'direct' ? ' selected' : '') . '>强制直连（整类订阅显示真实源）</option>'
+        . '</select></label>';
     echo '<label class="switch-label">启用<label class="jelly"><input type="checkbox" name="enabled" ' . (!$edit || $edit['enabled'] ? 'checked' : '') . '><span></span></label></label>';
     echo '<button class="btn btn-primary morph" type="submit">保存</button>';
+    echo '<p class="muted wide">分类代理模式整类生效，类内频道没单独强制设置的都跟随分类（频道强制设置优先于分类）。运营商单播分类（联通/电信/移动）建议「强制跳转」：订阅是签名地址，打开立即 302 直连，不用等服务器抓列表超时，秒开；公网源分类用轻量代理（跟随全局开保护或强制代理）；组播 udpxy 分类强制跳转或直连。</p>';
     if ($edit) echo '<a class="btn" href="index.php?r=admin&page=categories">取消编辑</a>';
     echo '</form></section>';
     $rows = q("SELECT c.*, COUNT(ch.id) n FROM categories c LEFT JOIN channels ch ON ch.cat_id=c.id GROUP BY c.id ORDER BY c.sort ASC,c.id ASC");
-    echo '<section class="card rise"><h2>全部分类（' . count($rows) . '）</h2><div class="table-wrap"><table><thead><tr><th>分类名</th><th>频道数</th><th>排序</th><th>启用</th><th>操作</th></tr></thead><tbody>';
+    echo '<section class="card rise"><h2>全部分类（' . count($rows) . '）</h2>';
+    echo '<form method="post" id="catBatchForm" class="form form-inline filter-form">' . csrf_field() . '<input type="hidden" name="a" value="cat_batch_mode">';
+    echo '<label>批量设代理模式<select name="protect_mode"><option value="redirect">强制跳转（单播整类秒开）</option><option value="proxy">强制代理</option><option value="direct">强制直连</option><option value="follow">跟随全局设置</option></select></label>';
+    echo '<button class="btn" type="submit">应用到勾选分类</button><span class="muted">勾选下面的分类后点应用，整类立即生效</span></form>';
+    echo '<div class="table-wrap"><table><thead><tr><th></th><th>分类名</th><th>频道数</th><th>代理模式</th><th>排序</th><th>启用</th><th>操作</th></tr></thead><tbody>';
     foreach ($rows as $row) {
-        echo '<tr><td>' . h($row['name']) . '</td><td>' . (int)$row['n'] . '</td><td>' . (int)$row['sort'] . '</td><td>';
+        echo '<tr><td><input type="checkbox" form="catBatchForm" name="ids[]" value="' . $row['id'] . '"></td><td>' . h($row['name']) . '</td><td>' . (int)$row['n'] . '</td><td>' . protect_mode_label($row['protect_mode'] ?? 'follow') . '</td><td>' . (int)$row['sort'] . '</td><td>';
         echo '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="cat_toggle"><input type="hidden" name="id" value="' . $row['id'] . '"><label class="jelly"><input type="checkbox" ' . ($row['enabled'] ? 'checked' : '') . ' onchange="this.form.submit()"><span></span></label></form></td>';
         echo '<td class="ops"><a class="btn btn-sm" href="index.php?r=admin&page=categories&edit=' . $row['id'] . '">编辑</a>';
         foreach (['up' => '上移', 'down' => '下移'] as $dir => $label) {
@@ -57,7 +69,7 @@ if ($page === 'categories') {
         echo '<form method="post" class="inline" data-confirm="连带删除分类「' . h($row['name']) . '」和其中 ' . (int)$row['n'] . ' 个频道？删了找不回。">' . csrf_field() . '<input type="hidden" name="a" value="cat_delete"><input type="hidden" name="mode" value="delete"><input type="hidden" name="id" value="' . $row['id'] . '"><button class="btn btn-sm btn-danger" type="submit">连频道删</button></form>';
         echo '</td></tr>';
     }
-    echo '</tbody></table></div><p class="muted">停用的分类不会出现在会员订阅里。删分类默认把频道移到未分类，「连频道删」才一起删。</p></section>';
+    echo '</tbody></table></div><p class="muted">停用的分类不会出现在会员订阅里。删分类默认把频道移到未分类，「连频道删」才一起删。代理模式优先级：频道强制设置 &gt; 分类模式 &gt; 全局开关。</p></section>';
 }
 
 if ($page === 'channels') {
@@ -76,13 +88,13 @@ if ($page === 'channels') {
     echo '<label>排序<input type="number" name="sort" value="' . (int)($edit['sort'] ?? 0) . '"></label>';
     $pm = $edit['protect_mode'] ?? 'follow';
     echo '<label>源地址保护<select name="protect_mode">'
-        . '<option value="follow"' . ($pm === 'follow' ? ' selected' : '') . '>跟随全局设置</option>'
+        . '<option value="follow"' . ($pm === 'follow' ? ' selected' : '') . '>跟随分类/全局（默认）</option>'
         . '<option value="proxy"' . ($pm === 'proxy' ? ' selected' : '') . '>强制代理（真实源不下发，吃带宽）</option>'
         . '<option value="redirect"' . ($pm === 'redirect' ? ' selected' : '') . '>强制跳转（签名地址打开直接302真实源，单播源选这个）</option>'
         . '<option value="direct"' . ($pm === 'direct' ? ' selected' : '') . '>强制直连（订阅直接显示真实源）</option>'
         . '</select></label>';
     echo '<label class="switch-label">启用<label class="jelly"><input type="checkbox" name="enabled" ' . (!$edit || $edit['enabled'] ? 'checked' : '') . '><span></span></label></label>';
-    echo '<p class="muted wide">运营商单播源（如联通单播）只认网内地址，云服务器代理连不上会超时，这类频道选「强制直连」；公网源想防盗选「强制代理」。拿不准就点列表里的「测试」，连不上会提示。udpxy 组播地址（/udp/239.x.x.x:端口）是 TS 流没有播放列表：轻量模式订阅里是签名地址，播放时服务器校验后 302 跳真实源、不转发不吃带宽（单播源靠播放器在网内直连）；选全代理会转发整条流，双倍吃带宽。</p>';
+    echo '<p class="muted wide">运营商单播源（联通/电信/移动）只认网内地址，云服务器代理连不上会超时，这类频道选「强制跳转」（或整类在分类管理里设强制跳转）；公网源想防盗选「强制代理」。频道没强制设置时跟随所在分类，分类也没设才看全局。拿不准就点列表里的「测试」，连不上会提示。udpxy 组播地址（/udp/239.x.x.x:端口）是 TS 流没有播放列表：轻量模式订阅里是签名地址，播放时服务器校验后 302 跳真实源、不转发不吃带宽（单播源靠播放器在网内直连）；选全代理会转发整条流，双倍吃带宽。</p>';
     echo '<div><button class="btn btn-primary morph" type="submit">保存频道</button> ';
     if ($edit) echo '<a class="btn" href="index.php?r=admin&page=channels">取消编辑</a>';
     echo '</div></form></section>';
@@ -94,7 +106,7 @@ if ($page === 'channels') {
     $whereSql = $where ? ' WHERE ' . implode(' AND ', $where) : '';
     $total = (int)q1("SELECT COUNT(*) c FROM channels ch" . $whereSql, $params)['c'];
     $per = 20; $pages = max(1, (int)ceil($total / $per)); $p = min($pages, max(1, (int)($_GET['p'] ?? 1)));
-    $rows = q("SELECT ch.*, c.name cat_name FROM channels ch LEFT JOIN categories c ON c.id=ch.cat_id" . $whereSql . " ORDER BY ch.cat_id, ch.sort ASC, ch.id ASC LIMIT $per OFFSET " . (($p - 1) * $per), $params);
+    $rows = q("SELECT ch.*, c.name cat_name, c.protect_mode cat_protect_mode FROM channels ch LEFT JOIN categories c ON c.id=ch.cat_id" . $whereSql . " ORDER BY ch.cat_id, ch.sort ASC, ch.id ASC LIMIT $per OFFSET " . (($p - 1) * $per), $params);
     echo '<section class="card rise"><h2>频道列表（' . $total . '）</h2>';
     echo '<form method="get" class="form form-inline filter-form"><input type="hidden" name="r" value="admin"><input type="hidden" name="page" value="channels">';
     echo '<label>搜索<input name="q" value="' . h($qStr) . '" placeholder="频道名"></label><label>分类<select name="cat"><option value="">全部分类</option><option value="0"' . ($catFilter === '0' ? ' selected' : '') . '>未分类</option>';
@@ -109,7 +121,9 @@ if ($page === 'channels') {
         echo '<td>' . ($row['logo'] ? '<img class="logo" src="' . h($row['logo']) . '" alt="" onerror="this.remove()"> ' : '') . h($row['name']) . '</td>';
         echo '<td>' . h($row['cat_name'] ?? '未分类') . '</td><td class="url-cell" title="' . h($row['url']) . '">' . h($row['url']) . '</td>';
         echo '<td>' . ($row['ua'] !== '' ? '<span title="' . h($row['ua']) . '">专属</span>' : '<span class="muted">全局</span>') . '</td>';
-        $pmLabel = ['proxy' => '强制代理', 'redirect' => '强制跳转', 'direct' => '强制直连'][$row['protect_mode'] ?? 'follow'] ?? '跟随全局';
+        $pmLabel = ($row['protect_mode'] ?? 'follow') === 'follow'
+            ? '跟随（' . protect_mode_label(effective_protect_mode($row, $row['cat_protect_mode'] ?? 'follow')) . '）'
+            : protect_mode_label($row['protect_mode']);
         echo '<td>' . $pmLabel . '</td><td>';
         echo '<label class="jelly"><input type="checkbox" ' . ($row['enabled'] ? 'checked' : '') . ' data-toggle-channel="' . $row['id'] . '"><span></span></label></td>';
         echo '<td class="ops"><a class="btn btn-sm" href="index.php?r=admin&page=channels&edit=' . $row['id'] . '">编辑</a>';
@@ -230,7 +244,7 @@ if ($page === 'settings') {
     echo '<label class="switch-label">允许内网源（只对上面的代理生效；自家 udpxy 等 192.168 源才开，关着可防导入的恶意源把服务器当内网跳板）<label class="jelly"><input type="checkbox" name="allow_lan_source" ' . (setting('allow_lan_source', '0') === '1' ? 'checked' : '') . '><span></span></label></label>';
     echo '<label class="switch-label">代理忽略源站证书错误（默认开）：源站 HTTPS 证书过期/自签时，代理先按正常校验抓，失败再降级不校验重试。频道地址是你自己填的，降级风险主要是中间人换源；关掉则证书有问题的源直接播不了<label class="jelly"><input type="checkbox" name="proxy_tls_fallback" ' . (setting('proxy_tls_fallback', '1') === '1' ? 'checked' : '') . '><span></span></label></label>';
     echo '<label class="switch-label">代理强制 IPv4（默认关）：源域名同时有 IPv6 记录且服务器 IPv6 不通时，代理会卡在超时。开了只走 IPv4，源只有 IPv6 时别开<label class="jelly"><input type="checkbox" name="proxy_ipv4" ' . (setting('proxy_ipv4', '0') === '1' ? 'checked' : '') . '><span></span></label></label>';
-    echo '<p class="muted">频道级三态优先于全局：编辑频道可设「强制代理 / 强制直连」。联通单播这类只认网内地址的源，云服务器代理连不上（超时 502 不是程序坏了），设强制直连即可；公网源设强制代理防盗。频道列表点「测试」能从服务器实测连不连得上。</p>';
+    echo '<p class="muted">代理模式优先级：频道强制设置 &gt; 分类模式 &gt; 全局开关。运营商单播分类（联通/电信/移动）在「分类管理」整类设「强制跳转」秒开，不用逐频道改；公网源分类跟随全局轻量代理；组播 udpxy 分类强制跳转或直连。频道列表点「测试」能从服务器实测连不连得上。</p>';
     echo '<label>代理模式<select name="proxy_mode">'
         . '<option value="light"' . (proxy_mode() === 'light' ? ' selected' : '') . '>轻量代理（只代理播放列表，几乎不吃带宽，默认）</option>'
         . '<option value="full"' . (proxy_mode() === 'full' ? ' selected' : '') . '>全代理（列表+分片都转发，吃带宽）</option>'

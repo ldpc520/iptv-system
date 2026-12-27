@@ -41,7 +41,7 @@ if (isset($_GET['seg'])) {
     }
     $m = q1("SELECT * FROM members WHERE id=?", [$sig['member_id']]);
     $channelId = $sig['channel_id'];
-    $ch = q1("SELECT ch.*, c.enabled cat_enabled FROM channels ch LEFT JOIN categories c ON c.id=ch.cat_id WHERE ch.id=?", [$channelId]);
+    $ch = q1("SELECT ch.*, c.enabled cat_enabled, c.protect_mode cat_protect_mode FROM channels ch LEFT JOIN categories c ON c.id=ch.cat_id WHERE ch.id=?", [$channelId]);
     if (!$ch || (int)$ch['enabled'] !== 1 || ((int)$ch['cat_id'] !== 0 && (int)$ch['cat_enabled'] !== 1)) {
         play_fail(404, '频道不存在或已停用');
     }
@@ -60,7 +60,7 @@ if ($channelId > 0) {
     ex("UPDATE members SET play_count=play_count+1, last_play_at=?, last_play_ip=? WHERE id=?", [now(), client_ip(), $m['id']]);
     ex("INSERT INTO play_logs(member_id,channel_id,ip,created_at) VALUES(?,?,?,?)", [$m['id'], $channelId, client_ip(), now()]);
     // 强制跳转：不抓列表，校验签名/会员后直接 302 真实源，播放器直连（单播源用这个）
-    if (($ch['protect_mode'] ?? '') === 'redirect' && preg_match('#^https?://#i', $url)) {
+    if (effective_protect_mode($ch, $ch['cat_protect_mode'] ?? 'follow') === 'redirect' && preg_match('#^https?://#i', $url)) {
         header('Location: ' . $url, true, 302);
         exit;
     }

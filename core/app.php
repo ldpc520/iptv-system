@@ -1,8 +1,8 @@
 <?php
-// IPTV 管理系统 v1.3.4 核心：数据库、会话、工具函数
+// IPTV 管理系统 v1.3.5 核心：数据库、会话、工具函数
 declare(strict_types=1);
 date_default_timezone_set('Asia/Shanghai');
-define('APP_VERSION', '1.3.4');
+define('APP_VERSION', '1.3.5');
 define('APP_AUTHOR', '风语轮迹');
 define('APP_NAME', 'IPTV 管理系统');
 
@@ -61,6 +61,10 @@ function db(): PDO {
     // 运营商单播源（如联通单播）只认网内地址，云服务器代理连不上，这类频道设 direct，
     // 即使全局开代理订阅里也是直连地址；公网源可设 proxy 防盗。导入默认 follow。
     if (!in_array('protect_mode', $cols, true)) $pdo->exec("ALTER TABLE channels ADD COLUMN protect_mode TEXT NOT NULL DEFAULT 'follow'");
+    // v1.3.5 分类级代理模式：整类设强制跳转/代理/直连（如联通/电信/移动单播分类设强制跳转秒开，
+    // 不用逐频道改）。优先级：频道强制设置 > 分类模式 > 全局开关。导入分类默认 follow。
+    $cols = array_column($pdo->query("PRAGMA table_info(categories)")->fetchAll(), 'name');
+    if (!in_array('protect_mode', $cols, true)) $pdo->exec("ALTER TABLE categories ADD COLUMN protect_mode TEXT NOT NULL DEFAULT 'follow'");
     $cols = array_column($pdo->query("PRAGMA table_info(members)")->fetchAll(), 'name');
     if (!in_array('play_count', $cols, true)) $pdo->exec("ALTER TABLE members ADD COLUMN play_count INTEGER NOT NULL DEFAULT 0");
     if (!in_array('last_play_at', $cols, true)) $pdo->exec("ALTER TABLE members ADD COLUMN last_play_at TEXT");
@@ -361,11 +365,18 @@ function channel_is_stream_url(string $url): bool {
     return strpos($path, '/udp/') !== false || strpos($path, '/rtp/') !== false
         || preg_match('#\.(ts|flv|mp4)$#', $path);
 }
-function channel_use_proxy(array $ch): bool {
+// 频道最终模式：频道强制设置 > 分类模式 > 全局开关。返回 proxy/redirect/direct
+function effective_protect_mode(array $ch, string $catMode = 'follow'): string {
     $mode = $ch['protect_mode'] ?? 'follow';
-    if ($mode === 'proxy' || $mode === 'redirect') return true; // 跳转模式订阅里也是签名地址
-    if ($mode === 'direct') return false;
-    return setting('source_protect', '0') === '1';
+    if (in_array($mode, ['proxy', 'redirect', 'direct'], true)) return $mode;
+    if (in_array($catMode, ['proxy', 'redirect', 'direct'], true)) return $catMode;
+    return setting('source_protect', '0') === '1' ? 'proxy' : 'direct';
+}
+function protect_mode_label(string $mode): string {
+    return ['proxy' => '强制代理', 'redirect' => '强制跳转', 'direct' => '强制直连'][$mode] ?? '跟随分类/全局';
+}
+function channel_use_proxy(array $ch, string $catMode = 'follow'): bool {
+    return effective_protect_mode($ch, $catMode) !== 'direct'; // 跳转模式订阅里也是签名地址
 }
 // 订阅/导出内容生成。$onlyEnabled=true 时只输出启用分类+启用频道。
 // $protectMemberId 非空时是会员订阅：每条频道按自己的三态决定走签名代理地址还是直连真实源；
@@ -376,44 +387,44 @@ function build_playlist(string $type, bool $onlyEnabled = true, string $protectM
     $groups = [];
     foreach ($cats as $c) {
         $chs = q("SELECT * FROM channels WHERE cat_id=?" . ($onlyEnabled ? " AND enabled=1" : "") . " ORDER BY sort ASC, id ASC", [$c['id']]);
-        if ($chs) $groups[] = [$c['name'], ($fpMember && fingerprint_enabled()) ? fingerprint_order($chs, (int)$fpMember['id']) : $chs];
+        if ($chs) $groups[] = [$c['name'], ($fpMember && fingerprint_enabled()) ? fingerprint_order($chs, (int)$fpMember['id']) : $chs, $c['protect_mode'] ?? 'follow'];
     }
     $chs = q("SELECT * FROM channels WHERE cat_id=0" . ($onlyEnabled ? " AND enabled=1" : "") . " ORDER BY sort ASC, id ASC");
-    if ($chs) $groups[] = ['未分类', ($fpMember && fingerprint_enabled()) ? fingerprint_order($chs, (int)$fpMember['id']) : $chs];
-    $chanProxy = function (array $ch) use ($protectMemberId): bool {
+    if ($chs) $groups[] = ['未分类', ($fpMember && fingerprint_enabled()) ? fingerprint_order($chs, (int)$fpMember['id']) : $chs, 'follow'];
+    $chanProxy = function (array $ch, string $catMode = 'follow') use ($protectMemberId): bool {
         // 轻量模式订阅里统一签名 play.php 地址，不显示真实源；play.php 对 m3u8 抓列表重写、
         // 对 TS 组播/flv/单播流校验签名后 302 直连源站，服务器不转发流、不吃带宽
-        return $protectMemberId !== '' && preg_match('#^https?://#i', $ch['url']) && channel_use_proxy($ch);
+        return $protectMemberId !== '' && preg_match('#^https?://#i', $ch['url']) && channel_use_proxy($ch, $catMode);
     };
-    $chanUrl = function (array $ch) use ($protectMemberId, $baseUrl, $chanProxy): string {
+    $chanUrl = function (array $ch, string $catMode = 'follow') use ($protectMemberId, $baseUrl, $chanProxy): string {
         // 签名短时效地址：不带会员 token，过期自动失效，重新拉订阅拿新地址
-        if ($chanProxy($ch)) return $baseUrl . 'play.php?sig=' . play_sign((int)$protectMemberId, (int)$ch['id']);
+        if ($chanProxy($ch, $catMode)) return $baseUrl . 'play.php?sig=' . play_sign((int)$protectMemberId, (int)$ch['id']);
         return $ch['url']; // 直连频道 / rtmp/rtsp/udp 没法走 HTTP 代理，原样输出
     };
     $out = [];
     if ($type === 'm3u') {
         $out[] = '#EXTM3U';
         if ($fpMember && fingerprint_enabled()) $out[] = '#FP:' . fingerprint_code((int)$fpMember['id']); // 泄露溯源标识，播放器忽略注释行
-        foreach ($groups as [$catName, $chs]) {
+        foreach ($groups as [$catName, $chs, $catMode]) {
             foreach ($chs as $ch) {
                 $logo = $ch['logo'] !== '' ? ' tvg-logo="' . str_replace('"', '', $ch['logo']) . '"' : '';
                 $out[] = '#EXTINF:-1' . $logo . ' group-title="' . str_replace('"', '', $catName) . '",' . $ch['name'];
-                if (!$chanProxy($ch)) { // 代理频道 UA/Referer 由 play.php 服务端带，不下发；直连频道照常下发
+                if (!$chanProxy($ch, $catMode)) { // 代理频道 UA/Referer 由 play.php 服务端带，不下发；直连频道照常下发
                     $ua = trim($ch['ua']) !== '' ? trim($ch['ua']) : $globalUa;
                     if ($ua !== '') $out[] = '#EXTVLCOPT:http-user-agent=' . $ua;
                     if (trim($ch['referer'] ?? '') !== '') $out[] = '#EXTVLCOPT:http-referrer=' . trim($ch['referer']);
                 }
-                $out[] = $chanUrl($ch);
+                $out[] = $chanUrl($ch, $catMode);
             }
         }
     } else {
         // txt 首行全局 UA：只要有直连频道就带（全代理时 UA 由服务端带，不用下发）
         $hasDirect = false;
-        foreach ($groups as [, $gchs]) foreach ($gchs as $gch) if (!$chanProxy($gch)) { $hasDirect = true; break 2; }
+        foreach ($groups as [, $gchs, $gMode]) foreach ($gchs as $gch) if (!$chanProxy($gch, $gMode)) { $hasDirect = true; break 2; }
         if ($globalUa !== '' && $hasDirect) $out[] = '#UA=' . $globalUa;
-        foreach ($groups as [$catName, $chs]) {
+        foreach ($groups as [$catName, $chs, $catMode]) {
             $out[] = $catName . ',#genre#';
-            foreach ($chs as $ch) $out[] = $ch['name'] . ',' . $chanUrl($ch);
+            foreach ($chs as $ch) $out[] = $ch['name'] . ',' . $chanUrl($ch, $catMode);
         }
     }
     return implode("\n", $out) . "\n";

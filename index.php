@@ -198,9 +198,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $id = (int)($_POST['id'] ?? 0); $name = clean_field($_POST['name'] ?? '', 60);
                 $sort = (int)($_POST['sort'] ?? 0); $en = isset($_POST['enabled']) ? 1 : 0;
                 if ($name === '') { flash('分类名不能为空', 'err'); break; }
-                if ($id) ex("UPDATE categories SET name=?,sort=?,enabled=? WHERE id=?", [$name, $sort, $en, $id]);
-                else ex("INSERT INTO categories(name,sort,enabled) VALUES(?,?,?)", [$name, $sort, $en]);
+                $pm = in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? $_POST['protect_mode'] : 'follow';
+                if ($id) ex("UPDATE categories SET name=?,sort=?,enabled=?,protect_mode=? WHERE id=?", [$name, $sort, $en, $pm, $id]);
+                else ex("INSERT INTO categories(name,sort,enabled,protect_mode) VALUES(?,?,?,?)", [$name, $sort, $en, $pm]);
                 flash('分类已保存'); break;
+            case 'cat_batch_mode':
+                $ids = array_filter(array_map('intval', $_POST['ids'] ?? []));
+                $pm = in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? $_POST['protect_mode'] : 'follow';
+                if (!$ids) { flash('先勾选要批量设置的分类', 'err'); break; }
+                ex("UPDATE categories SET protect_mode=? WHERE id IN (" . implode(',', $ids) . ")", [$pm]);
+                flash('已把 ' . count($ids) . ' 个分类设为「' . protect_mode_label($pm) . '」，类内跟随的频道立即生效'); break;
             case 'cat_toggle':
                 $id = (int)$_POST['id']; $c = q1("SELECT enabled FROM categories WHERE id=?", [$id]);
                 if ($c) ex("UPDATE categories SET enabled=? WHERE id=?", [(int)$c['enabled'] ? 0 : 1, $id]);
