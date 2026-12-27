@@ -45,9 +45,20 @@ if (isset($_GET['seg'])) {
     if (!$ch || (int)$ch['enabled'] !== 1 || ((int)$ch['cat_id'] !== 0 && (int)$ch['cat_enabled'] !== 1)) {
         play_fail(404, '频道不存在或已停用');
     }
-    $url = $ch['url'];
-    if (trim($ch['ua']) !== '') $ua = trim($ch['ua']); // 频道 UA 优先，没填用全局 UA
-    $referer = trim($ch['referer'] ?? '');
+    // 线路：签名绑定了线路就用那条；旧签名（无线）按会员运营商/省份现选一条
+    $line = null;
+    if (!empty($sig['line_id'])) {
+        $line = q1("SELECT * FROM channel_lines WHERE id=? AND channel_id=? AND enabled=1", [$sig['line_id'], $channelId]);
+        if (!$line) play_fail(404, '该线路不存在或已停用，请重新拉取订阅');
+    } else {
+        $memRow = q1("SELECT operator,province FROM members WHERE id=?", [$sig['member_id']]);
+        $all = q("SELECT * FROM channel_lines WHERE channel_id=? AND enabled=1 ORDER BY sort ASC,id ASC", [$channelId]);
+        $line = $all ? pick_line($all, $memRow['operator'] ?? '全网通', $memRow['province'] ?? '全国') : null;
+    }
+    $url = $line['url'] ?? $ch['url'];
+    $lineUa = trim($line['ua'] ?? ($ch['ua'] ?? ''));
+    if ($lineUa !== '') $ua = $lineUa; // 线路 UA 优先，没填用全局 UA
+    $referer = trim($line['referer'] ?? ($ch['referer'] ?? ''));
 } else {
     // 旧版 token+ch 地址已停用（token 暴露在地址里），重新拉订阅拿签名地址
     play_fail(403, '播放地址已升级为签名地址，请重新拉取订阅获取新地址');
@@ -60,7 +71,7 @@ if ($channelId > 0) {
     ex("UPDATE members SET play_count=play_count+1, last_play_at=?, last_play_ip=? WHERE id=?", [now(), client_ip(), $m['id']]);
     ex("INSERT INTO play_logs(member_id,channel_id,ip,created_at) VALUES(?,?,?,?)", [$m['id'], $channelId, client_ip(), now()]);
     // 强制跳转：不抓列表，校验签名/会员后直接 302 真实源，播放器直连（单播源用这个）
-    if (effective_protect_mode($ch, $ch['cat_protect_mode'] ?? 'follow') === 'redirect' && preg_match('#^https?://#i', $url)) {
+    if (effective_protect_mode($ch, $ch['cat_protect_mode'] ?? 'follow', $line ?? null) === 'redirect' && preg_match('#^https?://#i', $url)) {
         header('Location: ' . $url, true, 302);
         exit;
     }

@@ -1,8 +1,8 @@
 <?php
-// IPTV 管理系统 v1.3.5 核心：数据库、会话、工具函数
+// IPTV 管理系统 v1.3.7 核心：数据库、会话、工具函数
 declare(strict_types=1);
 date_default_timezone_set('Asia/Shanghai');
-define('APP_VERSION', '1.3.6');
+define('APP_VERSION', '1.3.7');
 define('APP_AUTHOR', '风语轮迹');
 define('APP_NAME', 'IPTV 管理系统');
 
@@ -76,6 +76,28 @@ function db(): PDO {
         $pdo->exec("ALTER TABLE cards ADD COLUMN used_name TEXT NOT NULL DEFAULT ''");
         $pdo->exec("UPDATE cards SET used_name=COALESCE((SELECT username FROM members WHERE members.id=cards.used_by),'') WHERE used_by IS NOT NULL");
     }
+    // v1.3.7 频道多线路：一个频道多条线路，按运营商/省份定向选线。
+    // 分类仍是内容分类（央视/卫视），运营商维度放线路标签，不重复建频道。
+    $pdo->exec("CREATE TABLE IF NOT EXISTS channel_lines(id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id INTEGER NOT NULL, url TEXT NOT NULL, operator TEXT NOT NULL DEFAULT '全网通', province TEXT NOT NULL DEFAULT '全国', protect_mode TEXT NOT NULL DEFAULT 'follow', ua TEXT NOT NULL DEFAULT '', referer TEXT NOT NULL DEFAULT '', sort INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1)");
+    $cols = array_column($pdo->query("PRAGMA table_info(members)")->fetchAll(), 'name');
+    if (!in_array('operator', $cols, true)) $pdo->exec("ALTER TABLE members ADD COLUMN operator TEXT NOT NULL DEFAULT '全网通'");
+    if (!in_array('province', $cols, true)) $pdo->exec("ALTER TABLE members ADD COLUMN province TEXT NOT NULL DEFAULT '全国'");
+    // 旧频道单 URL 迁移为一条全网通/全国线路，UA/Referer/代理模式一并带过去，数据不丢。
+    // 标志位保证只迁一次，之后管理员删光某频道线路不会被自动加回。
+    $flag = $pdo->query("SELECT v FROM settings WHERE k='v137_lines_migrated'")->fetch();
+    if (!$flag) {
+        $pdo->exec("INSERT INTO channel_lines(channel_id,url,operator,province,protect_mode,ua,referer,sort,enabled)
+            SELECT id,url,'全网通','全国',protect_mode,ua,referer,0,1 FROM channels
+            WHERE url<>'' AND id NOT IN (SELECT channel_id FROM channel_lines)");
+        $pdo->exec("INSERT INTO settings(k,v) VALUES('v137_lines_migrated','1') ON CONFLICT(k) DO UPDATE SET v='1'");
+    }
+    // 常用查询索引（后台列表/订阅/日志统计），建一次后 IF NOT EXISTS 零成本
+    $pdo->exec("CREATE INDEX IF NOT EXISTS idx_channels_cat ON channels(cat_id,sort,id)");
+    $pdo->exec("CREATE INDEX IF NOT EXISTS idx_channels_name ON channels(name)");
+    $pdo->exec("CREATE INDEX IF NOT EXISTS idx_lines_channel ON channel_lines(channel_id,enabled,sort,id)");
+    $pdo->exec("CREATE INDEX IF NOT EXISTS idx_sub_logs_member ON sub_logs(member_id,created_at)");
+    $pdo->exec("CREATE INDEX IF NOT EXISTS idx_play_logs_member ON play_logs(member_id,created_at)");
+    $pdo->exec("CREATE INDEX IF NOT EXISTS idx_cards_status ON cards(status,id)");
     // v1.3.0 一次性迁移：代理默认关（不吃带宽）、IP 上限默认 3。老版本存过旧默认的切到新默认，
     // 管理员之后在设置里改的以改的为准（标志位保证只迁一次）。
     $flag = $pdo->query("SELECT v FROM settings WHERE k='v130_defaults'")->fetch();
@@ -90,8 +112,19 @@ function db(): PDO {
 function q(string $sql, array $p = []): array { $s = db()->prepare($sql); $s->execute($p); return $s->fetchAll(); }
 function q1(string $sql, array $p = []) { $r = q($sql, $p); return $r[0] ?? null; }
 function ex(string $sql, array $p = []): void { db()->prepare($sql)->execute($p); }
-function setting(string $k, string $def = ''): string { $r = q1("SELECT v FROM settings WHERE k=?", [$k]); return $r ? (string)$r['v'] : $def; }
-function set_setting(string $k, string $v): void { ex("INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", [$k, $v]); }
+// 设置整表请求内缓存：后台一页要读十几次设置，逐个查库在小服务器上明显拖慢，改为一次全读
+function settings_all(): array {
+    if (!isset($GLOBALS['__iptv_settings'])) {
+        $GLOBALS['__iptv_settings'] = [];
+        foreach (q("SELECT k,v FROM settings") as $r) $GLOBALS['__iptv_settings'][$r['k']] = (string)$r['v'];
+    }
+    return $GLOBALS['__iptv_settings'];
+}
+function setting(string $k, string $def = ''): string { $all = settings_all(); return $all[$k] ?? $def; }
+function set_setting(string $k, string $v): void {
+    ex("INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", [$k, $v]);
+    if (isset($GLOBALS['__iptv_settings'])) $GLOBALS['__iptv_settings'][$k] = $v;
+}
 // 8 组素雅双色主题：主色/辅色为原始色值成对使用，其余为同色系派生（文字加深保对比度、侧栏/背景基底）。
 // 默认 turquoise（松石+素灰）派生值与 v1.1.0 原样式一致，切换不改变默认外观。
 function theme_palettes(): array {
@@ -149,6 +182,45 @@ function clean_field(string $s, int $maxLen = 500): string {
 function valid_stream_url(string $url): bool {
     return (bool)preg_match('#^(https?|rtmp|rtsp|udp)://[^\s]+$#i', $url) && strlen($url) <= 2000;
 }
+// 线路/会员的运营商与省份标签。会员未绑定默认全网通/全国，订阅走全网通线路。
+function operators(): array { return ['全网通', '联通', '电信', '移动', '广电', '其它']; }
+function provinces(): array {
+    return ['全国', '北京', '天津', '河北', '山西', '内蒙古', '辽宁', '吉林', '黑龙江', '上海', '江苏',
+        '浙江', '安徽', '福建', '江西', '山东', '河南', '湖北', '湖南', '广东', '广西', '海南', '重庆',
+        '四川', '贵州', '云南', '西藏', '陕西', '甘肃', '青海', '宁夏', '新疆', '台湾', '香港', '澳门'];
+}
+function clean_operator($v): string { return in_array($v, operators(), true) ? $v : '全网通'; }
+function clean_province($v): string { return in_array($v, provinces(), true) ? $v : '全国'; }
+function line_tag(array $line): string {
+    $op = $line['operator'] ?? '全网通'; $pr = $line['province'] ?? '全国';
+    return ($pr === '全国' ? '' : $pr) . $op;
+}
+// 订阅选线：同省同运营商 > 同运营商全国 > 同省全网通 > 全网通全国 > 任意启用线路兜底。
+// $lines 应已按 sort,id 排好，同级取靠前的（管理员用排序定主备）。
+function pick_line(array $lines, string $operator, string $province): ?array {
+    $operator = clean_operator($operator); $province = clean_province($province);
+    $score = function (array $l) use ($operator, $province): int {
+        $op = $l['operator'] ?? '全网通'; $pr = $l['province'] ?? '全国';
+        if ($operator !== '全网通' && $op === $operator && $province !== '全国' && $pr === $province) return 5;
+        if ($operator !== '全网通' && $op === $operator && $pr === '全国') return 4;
+        if ($op === '全网通' && $province !== '全国' && $pr === $province) return 3;
+        if ($op === '全网通' && $pr === '全国') return 2;
+        if ($operator !== '全网通' && $op === $operator) return 1; // 同运营商但外省，聊胜于无
+        return 0;
+    };
+    $best = null; $bestScore = -1;
+    foreach ($lines as $l) {
+        $sc = $score($l);
+        if ($sc > $bestScore) { $bestScore = $sc; $best = $l; }
+    }
+    return $best;
+}
+// 频道主线路同步回 channels 表旧字段（兼容旧导出/测试/回滚旧版），取第一条启用线路
+function sync_channel_primary(int $channelId): void {
+    $line = q1("SELECT * FROM channel_lines WHERE channel_id=? ORDER BY enabled DESC, sort ASC, id ASC LIMIT 1", [$channelId]);
+    if ($line) ex("UPDATE channels SET url=?,ua=?,referer=?,protect_mode=? WHERE id=?",
+        [$line['url'], $line['ua'], $line['referer'], $line['protect_mode'], $channelId]);
+}
 // 服务端签名密钥（分片代理地址签名用），存 settings，备份时清除
 function server_secret(): string {
     $s = setting('server_secret');
@@ -173,8 +245,9 @@ function proxy_url_ttl(): int {
     $h = (int)setting('proxy_url_ttl_hours', '6');
     return in_array($h, [1, 6, 12, 24], true) ? $h * 3600 : 21600;
 }
-function play_sign(int $memberId, int $channelId): string {
-    $payload = (time() + proxy_url_ttl()) . '|' . $memberId . '|' . $channelId;
+function play_sign(int $memberId, int $channelId, int $lineId = 0): string {
+    // 签名绑定会员+频道+线路：订阅选了哪条线路，播放就走哪条，改参数过不了 HMAC
+    $payload = (time() + proxy_url_ttl()) . '|' . $memberId . '|' . $channelId . '|' . $lineId;
     return b64u($payload) . '.' . hash_hmac('sha256', 'play:' . $payload, server_secret());
 }
 function play_verify(string $sig): ?array {
@@ -182,9 +255,9 @@ function play_verify(string $sig): ?array {
     if ($pos === false) return null;
     $payload = b64u_decode(substr($sig, 0, $pos));
     if (!hash_equals(hash_hmac('sha256', 'play:' . $payload, server_secret()), substr($sig, $pos + 1))) return null;
-    $parts = explode('|', $payload, 3);
-    if (count($parts) !== 3 || (int)$parts[0] < time()) return null;
-    return ['member_id' => (int)$parts[1], 'channel_id' => (int)$parts[2]];
+    $parts = explode('|', $payload, 4);
+    if (count($parts) < 3 || (int)$parts[0] < time()) return null;
+    return ['member_id' => (int)$parts[1], 'channel_id' => (int)$parts[2], 'line_id' => (int)($parts[3] ?? 0)];
 }
 function seg_verify(string $sig): ?array {
     $pos = strrpos($sig, '.');
@@ -365,8 +438,9 @@ function channel_is_stream_url(string $url): bool {
     return strpos($path, '/udp/') !== false || strpos($path, '/rtp/') !== false
         || preg_match('#\.(ts|flv|mp4)$#', $path);
 }
-// 频道最终模式：频道强制设置 > 分类模式 > 全局开关。返回 proxy/redirect/direct
-function effective_protect_mode(array $ch, string $catMode = 'follow'): string {
+// 最终模式：线路强制设置 > 频道旧设置 > 分类模式 > 全局开关。返回 proxy/redirect/direct
+function effective_protect_mode(array $ch, string $catMode = 'follow', ?array $line = null): string {
+    if ($line && in_array($line['protect_mode'] ?? 'follow', ['proxy', 'redirect', 'direct'], true)) return $line['protect_mode'];
     $mode = $ch['protect_mode'] ?? 'follow';
     if (in_array($mode, ['proxy', 'redirect', 'direct'], true)) return $mode;
     if (in_array($catMode, ['proxy', 'redirect', 'direct'], true)) return $catMode;
@@ -375,56 +449,93 @@ function effective_protect_mode(array $ch, string $catMode = 'follow'): string {
 function protect_mode_label(string $mode): string {
     return ['proxy' => '强制代理', 'redirect' => '强制跳转', 'direct' => '强制直连'][$mode] ?? '跟随分类/全局';
 }
-function channel_use_proxy(array $ch, string $catMode = 'follow'): bool {
-    return effective_protect_mode($ch, $catMode) !== 'direct'; // 跳转模式订阅里也是签名地址
+function channel_use_proxy(array $ch, string $catMode = 'follow', ?array $line = null): bool {
+    return effective_protect_mode($ch, $catMode, $line) !== 'direct'; // 跳转模式订阅里也是签名地址
 }
-// 订阅/导出内容生成。$onlyEnabled=true 时只输出启用分类+启用频道。
-// $protectMemberId 非空时是会员订阅：每条频道按自己的三态决定走签名代理地址还是直连真实源；
-// 为空时是管理员导出，全部输出真实地址。
-function build_playlist(string $type, bool $onlyEnabled = true, string $protectMemberId = '', string $baseUrl = '', ?array $fpMember = null): string {
+// 订阅/导出内容生成。$onlyEnabled=true 时只输出启用分类+启用频道+启用线路。
+// 会员订阅（$protectMemberId 非空）：按会员运营商/省份每频道选一条线路，
+// 线路模式决定走签名代理地址还是直连真实源。管理员导出：$exportOperator='all' 输出全部线路
+// （同名多行，播放器当备线），给具体运营商则按该运营商/省份选线输出真实地址。
+// 全程 3 条查询（分类/频道/线路）内存分组，不再逐分类查频道。
+function build_playlist(string $type, bool $onlyEnabled = true, string $protectMemberId = '', string $baseUrl = '', ?array $fpMember = null, string $exportOperator = '', string $exportProvince = '全国'): string {
     $globalUa = trim(setting('global_ua'));
     $cats = q("SELECT * FROM categories" . ($onlyEnabled ? " WHERE enabled=1" : "") . " ORDER BY sort ASC, id ASC");
+    $catMode = []; $catName = [];
+    foreach ($cats as $c) { $catMode[(int)$c['id']] = $c['protect_mode'] ?? 'follow'; $catName[(int)$c['id']] = $c['name']; }
+    $chs = q("SELECT * FROM channels" . ($onlyEnabled ? " WHERE enabled=1" : "") . " ORDER BY cat_id ASC, sort ASC, id ASC");
+    $linesByCh = [];
+    foreach (q("SELECT * FROM channel_lines" . ($onlyEnabled ? " WHERE enabled=1" : "") . " ORDER BY channel_id ASC, sort ASC, id ASC") as $l) {
+        $linesByCh[(int)$l['channel_id']][] = $l;
+    }
+    $operator = $fpMember ? clean_operator($fpMember['operator'] ?? '全网通') : clean_operator($exportOperator !== '' && $exportOperator !== 'all' ? $exportOperator : '全网通');
+    $province = $fpMember ? clean_province($fpMember['province'] ?? '全国') : clean_province($exportProvince);
+    $allLines = $protectMemberId === '' && $exportOperator === 'all';
+
+    // 组装条目：[分类名, 频道, 线路, 分类模式]
+    $entries = [];
+    $byCat = [];
+    foreach ($chs as $ch) {
+        $cid = (int)$ch['cat_id'];
+        if ($cid !== 0 && !isset($catName[$cid])) continue; // 分类停用/不存在
+        $lines = $linesByCh[(int)$ch['id']] ?? [];
+        if (!$lines) {
+            // 无线路的旧频道兜底：用频道旧字段合成一条（迁移后一般不会走到）
+            if (($ch['url'] ?? '') === '') continue;
+            $lines = [['id' => 0, 'url' => $ch['url'], 'operator' => '全网通', 'province' => '全国',
+                'protect_mode' => $ch['protect_mode'] ?? 'follow', 'ua' => $ch['ua'] ?? '', 'referer' => $ch['referer'] ?? '']];
+        }
+        $picked = $allLines ? $lines : [pick_line($lines, $operator, $province)];
+        foreach ($picked as $line) {
+            if ($line) $byCat[$cid][] = [$ch, $line];
+        }
+    }
     $groups = [];
     foreach ($cats as $c) {
-        $chs = q("SELECT * FROM channels WHERE cat_id=?" . ($onlyEnabled ? " AND enabled=1" : "") . " ORDER BY sort ASC, id ASC", [$c['id']]);
-        if ($chs) $groups[] = [$c['name'], ($fpMember && fingerprint_enabled()) ? fingerprint_order($chs, (int)$fpMember['id']) : $chs, $c['protect_mode'] ?? 'follow'];
+        $cid = (int)$c['id'];
+        if (!empty($byCat[$cid])) {
+            $items = $byCat[$cid];
+            if ($fpMember && fingerprint_enabled() && !$allLines) {
+                // 指纹微调按频道顺序：先对频道去重排序再映射回条目（每频道一条时等价旧逻辑）
+                $order = fingerprint_order(array_column($items, 0), (int)$fpMember['id']);
+                $pos = [];
+                foreach ($order as $i => $ch) $pos[(int)$ch['id']] = $i;
+                usort($items, fn($a, $b) => $pos[(int)$a[0]['id']] <=> $pos[(int)$b[0]['id']]);
+            }
+            $groups[] = [$c['name'], $items, $catMode[$cid]];
+        }
     }
-    $chs = q("SELECT * FROM channels WHERE cat_id=0" . ($onlyEnabled ? " AND enabled=1" : "") . " ORDER BY sort ASC, id ASC");
-    if ($chs) $groups[] = ['未分类', ($fpMember && fingerprint_enabled()) ? fingerprint_order($chs, (int)$fpMember['id']) : $chs, 'follow'];
-    $chanProxy = function (array $ch, string $catMode = 'follow') use ($protectMemberId): bool {
-        // 轻量模式订阅里统一签名 play.php 地址，不显示真实源；play.php 对 m3u8 抓列表重写、
-        // 对 TS 组播/flv/单播流校验签名后 302 直连源站，服务器不转发流、不吃带宽
-        return $protectMemberId !== '' && preg_match('#^https?://#i', $ch['url']) && channel_use_proxy($ch, $catMode);
+    if (!empty($byCat[0])) $groups[] = ['未分类', $byCat[0], 'follow'];
+
+    $useProxy = function (array $ch, array $line, string $cm) use ($protectMemberId): bool {
+        return $protectMemberId !== '' && preg_match('#^https?://#i', $line['url']) && channel_use_proxy($ch, $cm, $line);
     };
-    $chanUrl = function (array $ch, string $catMode = 'follow') use ($protectMemberId, $baseUrl, $chanProxy): string {
-        // 签名短时效地址：不带会员 token，过期自动失效，重新拉订阅拿新地址
-        if ($chanProxy($ch, $catMode)) return $baseUrl . 'play.php?sig=' . play_sign((int)$protectMemberId, (int)$ch['id']);
-        return $ch['url']; // 直连频道 / rtmp/rtsp/udp 没法走 HTTP 代理，原样输出
+    $entryUrl = function (array $ch, array $line, string $cm) use ($protectMemberId, $baseUrl, $useProxy): string {
+        if ($useProxy($ch, $line, $cm)) return $baseUrl . 'play.php?sig=' . play_sign((int)$protectMemberId, (int)$ch['id'], (int)$line['id']);
+        return $line['url'];
     };
     $out = [];
     if ($type === 'm3u') {
         $out[] = '#EXTM3U';
-        if ($fpMember && fingerprint_enabled()) $out[] = '#FP:' . fingerprint_code((int)$fpMember['id']); // 泄露溯源标识，播放器忽略注释行
-        foreach ($groups as [$catName, $chs, $catMode]) {
-            foreach ($chs as $ch) {
+        if ($fpMember && fingerprint_enabled()) $out[] = '#FP:' . fingerprint_code((int)$fpMember['id']);
+        foreach ($groups as [$name, $items, $cm]) {
+            foreach ($items as [$ch, $line]) {
                 $logo = $ch['logo'] !== '' ? ' tvg-logo="' . str_replace('"', '', $ch['logo']) . '"' : '';
-                $out[] = '#EXTINF:-1' . $logo . ' group-title="' . str_replace('"', '', $catName) . '",' . $ch['name'];
-                if (!$chanProxy($ch, $catMode)) { // 代理频道 UA/Referer 由 play.php 服务端带，不下发；直连频道照常下发
-                    $ua = trim($ch['ua']) !== '' ? trim($ch['ua']) : $globalUa;
+                $out[] = '#EXTINF:-1' . $logo . ' group-title="' . str_replace('"', '', $name) . '",' . $ch['name'];
+                if (!$useProxy($ch, $line, $cm)) {
+                    $ua = trim($line['ua'] ?? '') !== '' ? trim($line['ua']) : $globalUa;
                     if ($ua !== '') $out[] = '#EXTVLCOPT:http-user-agent=' . $ua;
-                    if (trim($ch['referer'] ?? '') !== '') $out[] = '#EXTVLCOPT:http-referrer=' . trim($ch['referer']);
+                    if (trim($line['referer'] ?? '') !== '') $out[] = '#EXTVLCOPT:http-referrer=' . trim($line['referer']);
                 }
-                $out[] = $chanUrl($ch, $catMode);
+                $out[] = $entryUrl($ch, $line, $cm);
             }
         }
     } else {
-        // txt 首行全局 UA：只要有直连频道就带（全代理时 UA 由服务端带，不用下发）
         $hasDirect = false;
-        foreach ($groups as [, $gchs, $gMode]) foreach ($gchs as $gch) if (!$chanProxy($gch, $gMode)) { $hasDirect = true; break 2; }
+        foreach ($groups as [, $items, $cm]) foreach ($items as [$ch, $line]) if (!$useProxy($ch, $line, $cm)) { $hasDirect = true; break 2; }
         if ($globalUa !== '' && $hasDirect) $out[] = '#UA=' . $globalUa;
-        foreach ($groups as [$catName, $chs, $catMode]) {
-            $out[] = $catName . ',#genre#';
-            foreach ($chs as $ch) $out[] = $ch['name'] . ',' . $chanUrl($ch, $catMode);
+        foreach ($groups as [$name, $items, $cm]) {
+            $out[] = $name . ',#genre#';
+            foreach ($items as [$ch, $line]) $out[] = $ch['name'] . ',' . $entryUrl($ch, $line, $cm);
         }
     }
     return implode("\n", $out) . "\n";

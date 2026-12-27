@@ -202,3 +202,16 @@ input[type=file]{padding:6px 10px}
   .sb-backdrop{display:block;position:fixed;inset:0;background:rgba(20,30,36,.45);z-index:49;opacity:0;pointer-events:none;transition:opacity .3s}
   body.sb-open .sb-backdrop{opacity:1;pointer-events:auto}
 }
+
+/* v1.3.7 线路编辑器 */
+.lines-box{border:1px solid var(--line);border-radius:10px;padding:12px;background:color-mix(in srgb,var(--soft) 45%,#fff)}
+.lines-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.lines-head .muted{flex:1;min-width:200px}
+.line-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;border:1px dashed var(--line);border-radius:10px;padding:12px;margin:0 0 10px;background:#fff}
+.line-row legend{font-size:13px;font-weight:700;color:var(--accent-dark);padding:0 6px}
+.line-row .wide{grid-column:1/-1}
+.line-row label{display:flex;flex-direction:column;gap:5px;font-size:13px;color:var(--muted)}
+.line-row .switch-label{flex-direction:row;align-items:center}
+.line-ops{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+@media(max-width:820px){.line-row{grid-template-columns:1fr 1fr}.line-row .wide{grid-column:1/-1}}
+.form-grid .lines-box{grid-column:1/-1}

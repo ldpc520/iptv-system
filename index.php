@@ -83,8 +83,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $fail(!$card ? '卡密不存在，检查一下有没有输错' : ((int)$card['status'] === 1 ? '这张卡密已经用过了' : '这张卡密已作废'));
             }
             $expire = date('Y-m-d H:i:s', time() + (int)$card['days'] * 86400);
-            ex("INSERT INTO members(username,pass_hash,token,expire_at,token_rotated_at,created_at) VALUES(?,?,?,?,?,?)",
-               [$u, password_hash($p, PASSWORD_DEFAULT), new_token(), $expire, now(), now()]);
+            ex("INSERT INTO members(username,pass_hash,token,expire_at,token_rotated_at,created_at,operator,province) VALUES(?,?,?,?,?,?,?,?)",
+               [$u, password_hash($p, PASSWORD_DEFAULT), new_token(), $expire, now(), now(),
+                clean_operator($_POST['operator'] ?? '全网通'), clean_province($_POST['province'] ?? '全国')]);
             $mid = (int)$pdo->lastInsertId();
             $st = $pdo->prepare("UPDATE cards SET status=1, used_by=?, used_name=?, used_at=? WHERE id=? AND status=0");
             $st->execute([$mid, $u, now(), $card['id']]);
@@ -151,11 +152,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirect('index.php?r=member');
     }
 
+    if ($me && $a === 'member_network') {
+        ex("UPDATE members SET operator=?,province=? WHERE id=?",
+           [clean_operator($_POST['operator'] ?? '全网通'), clean_province($_POST['province'] ?? '全国'), $me['id']]);
+        flash('宽带运营商/省份已保存，重新拉取订阅后按新线路播放');
+        redirect('index.php?r=member');
+    }
+
     // 频道测试（管理员，AJAX 返回 JSON）：从服务器测直连源 + 代理链路（抓取+播放列表重写）
     if ($a === 'ch_test' && admin()) {
         header('Content-Type: application/json; charset=utf-8');
         $ch = q1("SELECT * FROM channels WHERE id=?", [(int)($_POST['id'] ?? 0)]);
         if (!$ch) { echo json_encode(['ok' => false, 'msg' => '频道不存在']); exit; }
+        // 可测单条线路：传 line_id 测那条，不传测主线路
+        $line = null;
+        if ((int)($_POST['line_id'] ?? 0) > 0) {
+            $line = q1("SELECT * FROM channel_lines WHERE id=? AND channel_id=?", [(int)$_POST['line_id'], $ch['id']]);
+            if (!$line) { echo json_encode(['ok' => false, 'msg' => '线路不存在']); exit; }
+        } else {
+            $line = q1("SELECT * FROM channel_lines WHERE channel_id=? ORDER BY enabled DESC,sort ASC,id ASC LIMIT 1", [$ch['id']]);
+        }
+        if ($line) { $ch['url'] = $line['url']; $ch['ua'] = $line['ua']; $ch['referer'] = $line['referer']; $ch['protect_mode'] = $line['protect_mode']; }
         $ua = trim($ch['ua']) !== '' ? trim($ch['ua']) : trim(setting('global_ua'));
         if ($ua === '') $ua = 'Mozilla/5.0';
         $direct = proxy_probe($ch['url'], $ua, trim($ch['referer'] ?? ''));
@@ -184,7 +201,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $advice = '服务器能连上，代理播放应该没问题。';
         }
         proxy_log('ch_test', (int)$ch['id'], 0, $ch['url'], $direct['errno'], $direct['status'], $direct['ms'], $direct['error_cat']);
-        echo json_encode(['ok' => true, 'name' => $ch['name'], 'mode' => $mode,
+        echo json_encode(['ok' => true, 'name' => $ch['name'] . ($line ? '（' . line_tag($line) . '线路）' : ''), 'mode' => $mode,
             'use_proxy' => channel_use_proxy($ch), 'direct' => $direct, 'proxy' => $proxy, 'advice' => $advice]);
         exit;
     }
@@ -226,35 +243,97 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'cat_delete':
                 $id = (int)$_POST['id']; $mode = $_POST['mode'] ?? 'move';
                 $n = (int)(q1("SELECT COUNT(*) c FROM channels WHERE cat_id=?", [$id])['c'] ?? 0);
-                if ($mode === 'delete') ex("DELETE FROM channels WHERE cat_id=?", [$id]);
+                if ($mode === 'delete') {
+                    ex("DELETE FROM channel_lines WHERE channel_id IN (SELECT id FROM channels WHERE cat_id=?)", [$id]);
+                    ex("DELETE FROM channels WHERE cat_id=?", [$id]);
+                }
                 else ex("UPDATE channels SET cat_id=0 WHERE cat_id=?", [$id]);
                 ex("DELETE FROM categories WHERE id=?", [$id]);
                 flash($mode === 'delete' ? "分类已删除，连带删除 $n 个频道" : "分类已删除，$n 个频道移到未分类");
                 break;
             case 'ch_save':
                 $id = (int)($_POST['id'] ?? 0);
-                $name = clean_field($_POST['name'] ?? '', 100); $url = clean_field($_POST['url'] ?? '', 2000);
-                if ($name === '' || $url === '') { flash('频道名和播放地址必填', 'err'); break; }
-                if (!valid_stream_url($url)) { flash('播放地址格式不对，要以 http://、https://、rtmp:// 等开头', 'err'); break; }
-                $pm = in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? $_POST['protect_mode'] : 'follow';
-                $vals = [(int)($_POST['cat_id'] ?? 0), $name, $url, clean_field($_POST['logo'] ?? '', 1000), clean_field($_POST['ua'] ?? '', 300), clean_field($_POST['referer'] ?? '', 1000), (int)($_POST['sort'] ?? 0), isset($_POST['enabled']) ? 1 : 0, $pm];
-                if ($id) ex("UPDATE channels SET cat_id=?,name=?,url=?,logo=?,ua=?,referer=?,sort=?,enabled=?,protect_mode=? WHERE id=?", [...$vals, $id]);
-                else ex("INSERT INTO channels(cat_id,name,url,logo,ua,referer,sort,enabled,protect_mode) VALUES(?,?,?,?,?,?,?,?,?)", $vals);
-                flash('频道已保存'); $back = 'index.php?r=admin&page=channels'; break;
+                $name = clean_field($_POST['name'] ?? '', 100);
+                if ($name === '') { flash('频道名必填', 'err'); break; }
+                // 线路数组（编辑表单每行一条）；旧表单只传 url 时兼容成一条全网通线路
+                $lineUrls = $_POST['line_url'] ?? null;
+                $linesIn = [];
+                if (is_array($lineUrls)) {
+                    foreach ($lineUrls as $i => $u) {
+                        $u = clean_field((string)$u, 2000);
+                        if ($u === '') continue;
+                        if (!valid_stream_url($u)) { flash('第 ' . ($i + 1) . ' 条线路地址格式不对，要以 http://、https://、rtmp:// 等开头', 'err'); break 2; }
+                        $linesIn[] = [
+                            'id' => (int)(($_POST['line_id'] ?? [])[$i] ?? 0),
+                            'url' => $u,
+                            'operator' => clean_operator(($_POST['line_operator'] ?? [])[$i] ?? '全网通'),
+                            'province' => clean_province(($_POST['line_province'] ?? [])[$i] ?? '全国'),
+                            'protect_mode' => in_array(($_POST['line_mode'] ?? [])[$i] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? $_POST['line_mode'][$i] : 'follow',
+                            'ua' => clean_field(($_POST['line_ua'] ?? [])[$i] ?? '', 300),
+                            'referer' => clean_field(($_POST['line_referer'] ?? [])[$i] ?? '', 1000),
+                            'sort' => (int)(($_POST['line_sort'] ?? [])[$i] ?? ($i * 10)),
+                            'enabled' => isset(($_POST['line_enabled'] ?? [])[$i]) ? 1 : 0,
+                        ];
+                    }
+                }
+                if (!$linesIn) {
+                    $url = clean_field($_POST['url'] ?? '', 2000);
+                    if ($url === '' || !valid_stream_url($url)) { flash('至少填一条线路播放地址（http://、https://、rtmp:// 等开头）', 'err'); break; }
+                    $linesIn[] = ['id' => 0, 'url' => $url, 'operator' => '全网通', 'province' => '全国',
+                        'protect_mode' => in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? $_POST['protect_mode'] : 'follow',
+                        'ua' => clean_field($_POST['ua'] ?? '', 300), 'referer' => clean_field($_POST['referer'] ?? '', 1000),
+                        'sort' => 0, 'enabled' => 1];
+                }
+                $catId = (int)($_POST['cat_id'] ?? 0);
+                $logo = clean_field($_POST['logo'] ?? '', 1000);
+                $sort = (int)($_POST['sort'] ?? 0);
+                $en = isset($_POST['enabled']) ? 1 : 0;
+                db()->beginTransaction();
+                try {
+                    if ($id) ex("UPDATE channels SET cat_id=?,name=?,logo=?,sort=?,enabled=? WHERE id=?", [$catId, $name, $logo, $sort, $en, $id]);
+                    else { ex("INSERT INTO channels(cat_id,name,url,logo,sort,enabled) VALUES(?,?,?,?,?,?)", [$catId, $name, $linesIn[0]['url'], $logo, $sort, $en]); $id = (int)db()->lastInsertId(); }
+                    $keepIds = [];
+                    foreach ($linesIn as $ln) {
+                        if ($ln['id'] > 0 && q1("SELECT id FROM channel_lines WHERE id=? AND channel_id=?", [$ln['id'], $id])) {
+                            ex("UPDATE channel_lines SET url=?,operator=?,province=?,protect_mode=?,ua=?,referer=?,sort=?,enabled=? WHERE id=?",
+                               [$ln['url'], $ln['operator'], $ln['province'], $ln['protect_mode'], $ln['ua'], $ln['referer'], $ln['sort'], $ln['enabled'], $ln['id']]);
+                            $keepIds[] = $ln['id'];
+                        } else {
+                            ex("INSERT INTO channel_lines(channel_id,url,operator,province,protect_mode,ua,referer,sort,enabled) VALUES(?,?,?,?,?,?,?,?,?)",
+                               [$id, $ln['url'], $ln['operator'], $ln['province'], $ln['protect_mode'], $ln['ua'], $ln['referer'], $ln['sort'], $ln['enabled']]);
+                            $keepIds[] = (int)db()->lastInsertId();
+                        }
+                    }
+                    ex("DELETE FROM channel_lines WHERE channel_id=? AND id NOT IN (" . implode(',', $keepIds) . ")", [$id]);
+                    db()->commit();
+                } catch (Throwable $e) {
+                    try { db()->rollBack(); } catch (Throwable $ignored) {}
+                    flash('保存失败，请重试', 'err'); break;
+                }
+                sync_channel_primary($id);
+                flash('频道已保存（' . count($linesIn) . ' 条线路）'); $back = 'index.php?r=admin&page=channels'; break;
             case 'ch_toggle':
                 $id = (int)$_POST['id']; $c = q1("SELECT enabled FROM channels WHERE id=?", [$id]);
                 if ($c) ex("UPDATE channels SET enabled=? WHERE id=?", [(int)$c['enabled'] ? 0 : 1, $id]);
                 flash('已切换状态'); break;
             case 'ch_delete':
+                ex("DELETE FROM channel_lines WHERE channel_id=?", [(int)$_POST['id']]);
                 ex("DELETE FROM channels WHERE id=?", [(int)$_POST['id']]); flash('频道已删除'); break;
             case 'ch_batch_delete':
                 $ids = array_filter(array_map('intval', $_POST['ids'] ?? []));
-                if ($ids) ex("DELETE FROM channels WHERE id IN (" . implode(',', $ids) . ")");
+                if ($ids) {
+                    ex("DELETE FROM channel_lines WHERE channel_id IN (" . implode(',', $ids) . ")");
+                    ex("DELETE FROM channels WHERE id IN (" . implode(',', $ids) . ")");
+                }
                 flash('已批量删除 ' . count($ids) . ' 个频道'); break;
             case 'import':
                 [$items, $skipped] = parse_playlist($_POST['text'] ?? '');
                 $dedupe = isset($_POST['dedupe']);
-                $ok = 0; $dup = 0;
+                // 整批打标：导入一整份广东联通单播表时选联通+广东，线路自动带标签
+                $impOp = clean_operator($_POST['operator'] ?? '全网通');
+                $impPr = clean_province($_POST['province'] ?? '全国');
+                $impMode = in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? $_POST['protect_mode'] : 'follow';
+                $newCh = 0; $merged = 0; $dup = 0;
                 db()->beginTransaction();
                 foreach ($items as $it) {
                     $catId = 0;
@@ -264,13 +343,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         if (!$c) { $mx = (int)(q1("SELECT COALESCE(MAX(sort),0) m FROM categories")['m'] ?? 0); ex("INSERT INTO categories(name,sort,enabled) VALUES(?,?,1)", [$it['cat'], $mx + 10]); $catId = (int)db()->lastInsertId(); }
                         else $catId = (int)$c['id'];
                     }
-                    if ($dedupe && q1("SELECT id FROM channels WHERE url=?", [$it['url']])) { $dup++; continue; }
-                    $mx = (int)(q1("SELECT COALESCE(MAX(sort),0) m FROM channels WHERE cat_id=?", [$catId])['m'] ?? 0);
-                    ex("INSERT INTO channels(cat_id,name,url,logo,ua,referer,sort,enabled) VALUES(?,?,?,?,?,?,?,1)", [$catId, clean_field($it['name'], 100), clean_field($it['url'], 2000), clean_field($it['logo'], 1000), clean_field($it['ua'], 300), clean_field($it['referer'] ?? '', 1000), $mx + 10]);
-                    $ok++;
+                    $chName = clean_field($it['name'], 100);
+                    $url = clean_field($it['url'], 2000);
+                    // 同分类同名频道自动合并为多线路（再导一份电信表，同名频道挂第二条线路）
+                    $exist = q1("SELECT id FROM channels WHERE cat_id=? AND name=? ORDER BY id ASC LIMIT 1", [$catId, $chName]);
+                    if ($exist) {
+                        $chId = (int)$exist['id'];
+                        if (q1("SELECT id FROM channel_lines WHERE channel_id=? AND url=?", [$chId, $url])) { $dup++; continue; }
+                        if ($dedupe && q1("SELECT id FROM channel_lines WHERE url=? AND operator=? AND province=?", [$url, $impOp, $impPr])) { $dup++; continue; }
+                        $mx = (int)(q1("SELECT COALESCE(MAX(sort),0) m FROM channel_lines WHERE channel_id=?", [$chId])['m'] ?? 0);
+                        ex("INSERT INTO channel_lines(channel_id,url,operator,province,protect_mode,ua,referer,sort,enabled) VALUES(?,?,?,?,?,?,?,?,1)",
+                           [$chId, $url, $impOp, $impPr, $impMode, clean_field($it['ua'], 300), clean_field($it['referer'] ?? '', 1000), $mx + 10]);
+                        $merged++;
+                    } else {
+                        if ($dedupe && q1("SELECT id FROM channel_lines WHERE url=? AND operator=? AND province=?", [$url, $impOp, $impPr])) { $dup++; continue; }
+                        $mx = (int)(q1("SELECT COALESCE(MAX(sort),0) m FROM channels WHERE cat_id=?", [$catId])['m'] ?? 0);
+                        ex("INSERT INTO channels(cat_id,name,url,logo,sort,enabled) VALUES(?,?,?,?,?,1)",
+                           [$catId, $chName, $url, clean_field($it['logo'], 1000), $mx + 10]);
+                        $chId = (int)db()->lastInsertId();
+                        ex("INSERT INTO channel_lines(channel_id,url,operator,province,protect_mode,ua,referer,sort,enabled) VALUES(?,?,?,?,?,?,?,?,1)",
+                           [$chId, $url, $impOp, $impPr, $impMode, clean_field($it['ua'], 300), clean_field($it['referer'] ?? '', 1000), 0]);
+                        $newCh++;
+                    }
                 }
                 db()->commit();
-                flash("导入完成：成功 $ok 个，跳过 $skipped 行" . ($dup ? "，重复地址跳过 $dup 个" : ''));
+                flash("导入完成（{$impPr}{$impOp}）：新频道 $newCh 个，合并为线路 $merged 条，跳过 $skipped 行" . ($dup ? "，重复线路跳过 $dup 条" : ''));
                 $back = 'index.php?r=admin&page=channels'; break;
             case 'settings_save':
                 set_setting('site_name', trim($_POST['site_name'] ?? '') ?: APP_NAME);
@@ -304,12 +401,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $days = max(0, min(3650, (int)($_POST['days'] ?? 30)));
                 if (!preg_match('/^[A-Za-z0-9_\x{4e00}-\x{9fa5}]{2,20}$/u', $u) || strlen($p) < 6) { flash('用户名 2-20 位，密码至少 6 位', 'err'); break; }
                 if (q1("SELECT id FROM members WHERE username=?", [$u])) { flash('这个用户名已被注册', 'err'); break; }
-                ex("INSERT INTO members(username,pass_hash,token,expire_at,token_rotated_at,created_at) VALUES(?,?,?,?,?,?)",
-                   [$u, password_hash($p, PASSWORD_DEFAULT), new_token(), date('Y-m-d H:i:s', time() + $days * 86400), now(), now()]);
+                ex("INSERT INTO members(username,pass_hash,token,expire_at,token_rotated_at,created_at,operator,province) VALUES(?,?,?,?,?,?,?,?)",
+                   [$u, password_hash($p, PASSWORD_DEFAULT), new_token(), date('Y-m-d H:i:s', time() + $days * 86400), now(), now(),
+                    clean_operator($_POST['operator'] ?? '全网通'), clean_province($_POST['province'] ?? '全国')]);
                 flash("会员 $u 已创建，开通 $days 天"); $back = 'index.php?r=admin&page=members'; break;
             case 'fingerprint_query':
                 $_SESSION['fp_result'] = fingerprint_lookup((string)($_POST['text'] ?? ''));
                 $back = 'index.php?r=admin&page=fingerprint'; break;
+            case 'member_network':
+                ex("UPDATE members SET operator=?,province=? WHERE id=?",
+                   [clean_operator($_POST['operator'] ?? '全网通'), clean_province($_POST['province'] ?? '全国'), (int)$_POST['id']]);
+                flash('会员运营商/省份已保存'); $back = 'index.php?r=admin&page=members'; break;
             case 'member_toggle':
                 $id = (int)$_POST['id']; $m = q1("SELECT status FROM members WHERE id=?", [$id]);
                 if ($m) ex("UPDATE members SET status=? WHERE id=?", [(int)$m['status'] ? 0 : 1, $id]);
@@ -394,6 +496,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     flash($msg, $ok ? 'ok' : 'err');
                 }
                 break;
+            case 'upgrade_check':
+                $info = up_check_update();
+                up_store_update($info);
+                flash($info ? '发现新版本 v' . $info['version'] . '，点「升级」手动升级' : '已是最新版本 v' . APP_VERSION);
+                $back = 'index.php?r=admin&page=upgrade';
+                break;
             case 'upgrade_remote':
                 [$ok, $msg] = up_remote_upgrade();
                 flash($msg, $ok ? 'ok' : 'err');
@@ -423,9 +531,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // ---------- 导出（GET，管理员） ----------
 if ($r === 'export' && admin()) {
     $type = ($_GET['type'] ?? 'm3u') === 'txt' ? 'txt' : 'm3u';
+    // operator=all 导出全部线路；operator=联通&province=广东 按该运营商选线；不传默认全部线路
+    $op = $_GET['operator'] ?? 'all';
+    if ($op !== 'all') $op = clean_operator($op);
     header('Content-Type: text/plain; charset=utf-8');
     header('Content-Disposition: attachment; filename="iptv.' . $type . '"');
-    echo build_playlist($type, false);
+    echo build_playlist($type, false, '', '', null, $op, clean_province($_GET['province'] ?? '全国'));
+    exit;
+}
+// 版本检测异步接口：首次打开/刷新后台时前端调用一次，结果存 session，
+// 切换标签页不调用、直接用缓存角标。渲染不阻塞在这里。
+if ($r === 'update_check' && admin()) {
+    header('Content-Type: application/json; charset=utf-8');
+    $info = up_check_update();
+    up_store_update($info);
+    echo json_encode(['ok' => true, 'update' => $info, 'current' => APP_VERSION]);
     exit;
 }
 if ($r === 'backup_download' && admin()) {
@@ -495,6 +615,16 @@ function fingerprint_lookup(string $text): array {
     return $result;
 }
 
+function operator_options(string $cur): string {
+    $out = '';
+    foreach (operators() as $op) $out .= '<option value="' . h($op) . '"' . ($cur === $op ? ' selected' : '') . '>' . h($op) . '</option>';
+    return $out;
+}
+function province_options(string $cur): string {
+    $out = '';
+    foreach (provinces() as $pr) $out .= '<option value="' . h($pr) . '"' . ($cur === $pr ? ' selected' : '') . '>' . h($pr) . '</option>';
+    return $out;
+}
 function layout_head(string $title): void {
     global $siteName;
     $v = @filemtime(__DIR__ . '/assets/style.css') ?: APP_VERSION;
@@ -549,6 +679,8 @@ if ($r === 'login' || $r === 'register' || $r === '') {
     echo '<label>用户名<input name="username" required autocomplete="username" placeholder="2-20 位字母/数字/中文"></label>';
     echo '<label>密码（至少 6 位）<input type="password" name="password" required autocomplete="new-password" placeholder="设置密码"></label>';
     echo '<label>卡密<input name="code" required autocomplete="off" placeholder="XXXX-XXXX-XXXX-XXXX"></label>';
+    echo '<label>宽带运营商（选对了走对应单播线路，播得更稳）<select name="operator">' . operator_options('全网通') . '</select></label>';
+    echo '<label>所在省份<select name="province">' . province_options('全国') . '</select></label>';
     echo '<button class="btn btn-primary morph" type="submit">注册并开通</button></form></div>';
     // 管理员登录
     echo '<div class="auth-panel' . ($authTab === 'admin' ? ' on' : '') . '" data-auth-panel="admin"' . ($authTab === 'admin' ? '' : ' hidden') . '>';
@@ -593,6 +725,11 @@ if ($r === 'member') {
         echo '<form method="post" class="inline-form" data-confirm="重置后旧订阅地址立即失效，播放器里要换新地址。确定重置？">' . csrf_field() . '<input type="hidden" name="a" value="reset_my_token"><button class="btn btn-danger" type="submit">重置订阅地址</button></form>';
     }
     echo '</section>';
+    echo '<section class="card rise"><h2>我的宽带</h2><p class="muted">订阅会按运营商和省份自动选线路：广东联通走广东联通单播，电信/移动同理；没绑定走全网通线路。换了宽带在这里改，重新拉订阅生效。</p>';
+    echo '<form method="post" class="form form-inline">' . csrf_field() . '<input type="hidden" name="a" value="member_network">';
+    echo '<label>运营商<select name="operator">' . operator_options(clean_operator($me['operator'] ?? '全网通')) . '</select></label>';
+    echo '<label>省份<select name="province">' . province_options(clean_province($me['province'] ?? '全国')) . '</select></label>';
+    echo '<button class="btn btn-primary morph" type="submit">保存</button></form></section>';
     echo '<section class="card rise"><h2>卡密兑换续费</h2><p class="muted">填新卡密兑换：未过期从当前到期时间往后顺延；已过期从兑换当天起算，订阅马上恢复。'
         . ((int)$me['status'] !== 1 ? '注意：账号已被禁用，兑换只加天数，不会解除禁用。' : '') . '</p>';
     echo '<form method="post" class="form form-inline">' . csrf_field() . '<input type="hidden" name="a" value="redeem">';
@@ -613,14 +750,14 @@ if ($r === 'admin') {
     ];
     $titles = ['dashboard' => '总览', 'categories' => '分类管理', 'channels' => '频道列表', 'import' => '批量导入', 'members' => '会员管理', 'cards' => '卡密管理', 'fingerprint' => '泄露溯源', 'settings' => '设置', 'backup' => '数据备份', 'upgrade' => '在线升级', 'password' => '修改密码'];
     if (!isset($titles[$page])) $page = 'dashboard';
-    $updateInfo = up_check_update(); // 每次打开后台自动检测新版
+    $updateInfo = up_cached_update(); // 只读 session 缓存渲染，检测由前端首次打开/刷新时异步触发
     layout_head($titles[$page]);
-    echo '<div class="admin"><div class="sb-backdrop" id="sbBackdrop"></div><aside class="sidebar" id="sidebar"><div class="brand">' . h($siteName) . '<span>v' . APP_VERSION . '</span></div><nav class="side-nav" id="sideNav"><span class="glider"></span>';
+    echo '<div class="admin" id="adminRoot" data-update-checked="' . (up_update_checked() ? '1' : '0') . '" data-current-version="' . APP_VERSION . '"><div class="sb-backdrop" id="sbBackdrop"></div><aside class="sidebar" id="sidebar"><div class="brand">' . h($siteName) . '<span>v' . APP_VERSION . '</span></div><nav class="side-nav" id="sideNav"><span class="glider"></span>';
     foreach ($menu as $group => $items) {
         echo '<div class="nav-group">' . h($group) . '</div>';
         foreach ($items as [$key, $label]) {
             echo '<a class="nav-item' . ($page === $key ? ' active' : '') . '" href="index.php?r=admin&page=' . $key . '">' . $label;
-            if ($key === 'upgrade' && $updateInfo) echo '<em class="update-badge">v' . h($updateInfo['version']) . '</em>';
+            if ($key === 'upgrade') echo '<em class="update-badge" id="updateBadge"' . ($updateInfo ? '' : ' hidden') . '>' . ($updateInfo ? 'v' . h($updateInfo['version']) : '') . '</em>';
             echo '</a>';
         }
     }
@@ -630,11 +767,11 @@ if ($r === 'admin') {
     echo '<form class="top-search" method="get"><input type="hidden" name="r" value="admin"><input type="hidden" name="page" value="channels"><input name="q" placeholder="搜频道名…" value="' . h($_GET['q'] ?? '') . '"></form>';
     echo '<form method="post">' . csrf_field() . '<input type="hidden" name="a" value="logout"><button class="btn" type="submit">退出</button></form></header>';
     echo '<div class="content">';
-    if ($updateInfo && $page !== 'upgrade') {
-        echo '<div class="update-banner">发现新版本 v' . h($updateInfo['version']) . '（当前 v' . APP_VERSION . '）'
+    echo '<div class="update-banner" id="updateBanner"' . (($updateInfo && $page !== 'upgrade') ? '' : ' hidden') . '>'
+        . ($updateInfo ? '发现新版本 v' . h($updateInfo['version']) . '（当前 v' . APP_VERSION . '）'
             . ($updateInfo['notes'] ? '：' . h($updateInfo['notes']) : '')
-            . ' <a href="index.php?r=admin&page=upgrade">去升级 →</a></div>';
-    }
+            . ' <a href="index.php?r=admin&page=upgrade">去升级 →</a>' : '')
+        . '</div>';
     require __DIR__ . '/core/admin_pages.php';
     echo '</div><p class="foot">IPTV 管理系统 v' . APP_VERSION . ' · 开发者 ' . APP_AUTHOR . '</p></main></div>';
     layout_foot(); exit;

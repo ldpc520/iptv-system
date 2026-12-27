@@ -98,6 +98,26 @@ function up_fetch_manifest(?array $urls = null): ?array
     return $best;
 }
 
+// 版本检测规则（v1.3.7，Ming 定）：只在首次打开后台或刷新后台时检测一次，
+// 切换标签页不检测。结果存 session，渲染只读缓存不阻塞页面；
+// 前端在首次打开/刷新时异步调 index.php?r=update_check 刷新缓存并更新角标。
+// 升级页保留手动「立即检测」。R2 源仍排第一。
+function up_cached_update(): ?array
+{
+    if (session_status() !== PHP_SESSION_ACTIVE) return null;
+    return $_SESSION['up_update'] ?? null;
+}
+function up_update_checked(): bool
+{
+    return session_status() === PHP_SESSION_ACTIVE && isset($_SESSION['up_checked_at']);
+}
+function up_store_update(?array $info): void
+{
+    if (session_status() !== PHP_SESSION_ACTIVE) return;
+    $_SESSION['up_update'] = $info;
+    $_SESSION['up_checked_at'] = time();
+}
+
 // 有新版返回 ['version','notes','url']，否则 null（拉不到清单也返回 null，不打扰后台）
 function up_check_update(): ?array
 {
@@ -205,6 +225,7 @@ function up_remote_upgrade(): array
     }
     [$ok, $msg] = up_from_zip($tmpZip, '远程下载 v' . $latest, $latest);
     @unlink($tmpZip);
+    if ($ok) up_store_update(null);
     if ($ok && !empty($m['notes']) && is_scalar($m['notes'])) $msg .= ' 更新说明：' . $m['notes'];
     return [$ok, $msg];
 }

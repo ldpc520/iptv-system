@@ -229,12 +229,13 @@
       var csrf = document.querySelector('#chActionForm input[name="_csrf"]');
       var fd = new FormData();
       fd.append('a', 'ch_test'); fd.append('id', b.dataset.chTest);
+      if (b.dataset.lineTest) fd.append('line_id', b.dataset.lineTest);
       if (csrf) fd.append('_csrf', csrf.value);
       fetch('index.php?r=admin&page=channels', { method: 'POST', body: fd, credentials: 'same-origin' })
         .then(function (r) { return r.json(); })
         .then(function (d) {
           if (!d.ok) { box.textContent = '测试失败：' + (d.msg || '未知错误'); return; }
-          var modeText = { follow: '跟随全局', proxy: '强制代理', direct: '强制直连' }[d.mode] || d.mode;
+          var modeText = { follow: '跟随分类/全局', proxy: '强制代理', redirect: '强制跳转', direct: '强制直连' }[d.mode] || d.mode;
           box.textContent = '频道「' + d.name + '」保护模式：' + modeText + '（当前订阅' + (d.use_proxy ? '走代理' : '直连') + '）\n'
             + line('直连源（服务器视角）', d.direct) + '\n'
             + line('代理链路（抓取+重写）', d.proxy)
@@ -244,4 +245,71 @@
         .finally(function () { b.disabled = false; b.textContent = old; });
     });
   });
+})();
+
+// v1.3.7：版本检测只在首次打开后台或刷新时异步跑一次，切页不检测（用 session 缓存角标）
+(function () {
+  var root = document.getElementById('adminRoot');
+  if (!root) return;
+  var nav = (performance.getEntriesByType && performance.getEntriesByType('navigation')[0]) || null;
+  var isReload = nav ? nav.type === 'reload' : (performance.navigation && performance.navigation.type === 1);
+  var firstOpen = root.dataset.updateChecked !== '1';
+  if (!isReload && !firstOpen) return;
+  fetch('index.php?r=update_check', { credentials: 'same-origin' })
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (!d || !d.update) return;
+      var badge = document.getElementById('updateBadge');
+      if (badge) { badge.textContent = 'v' + d.update.version; badge.hidden = false; }
+      var banner = document.getElementById('updateBanner');
+      if (banner && banner.hidden) {
+        banner.innerHTML = '发现新版本 v' + d.update.version + '（当前 v' + d.current + '）'
+          + (d.update.notes ? '：' + d.update.notes.replace(/</g, '&lt;') : '')
+          + ' <a href="index.php?r=admin&page=upgrade">去升级 →</a>';
+        banner.hidden = false;
+      }
+    })
+    .catch(function () { /* 检测失败不打扰后台使用 */ });
+})();
+
+// v1.3.7：频道线路编辑器（添加/删除线路行，提交前重排启用开关下标）
+(function () {
+  var list = document.getElementById('linesList');
+  if (!list) return;
+  function renumber() {
+    list.querySelectorAll('.line-row').forEach(function (row, i) {
+      var legend = row.querySelector('legend');
+      if (legend) legend.textContent = '线路 ' + (i + 1);
+      var sw = row.querySelector('input[type="checkbox"][name^="line_enabled"]');
+      if (sw) sw.name = 'line_enabled[' + i + ']';
+    });
+  }
+  var addBtn = document.getElementById('addLineBtn');
+  if (addBtn) addBtn.addEventListener('click', function () {
+    var rows = list.querySelectorAll('.line-row');
+    var clone = rows[rows.length - 1].cloneNode(true);
+    clone.querySelectorAll('input').forEach(function (inp) {
+      if (inp.type === 'checkbox') inp.checked = true;
+      else if (inp.name === 'line_id[]') inp.value = '0';
+      else if (inp.name === 'line_sort[]') inp.value = String(rows.length * 10);
+      else inp.value = '';
+    });
+    clone.querySelectorAll('select').forEach(function (sel) { sel.selectedIndex = 0; });
+    var testBtn = clone.querySelector('[data-line-test]');
+    if (testBtn) testBtn.remove();
+    list.appendChild(clone);
+    renumber();
+    var urlInput = clone.querySelector('input[name="line_url[]"]');
+    if (urlInput) urlInput.focus();
+  });
+  list.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-remove-line]');
+    if (!btn) return;
+    var rows = list.querySelectorAll('.line-row');
+    if (rows.length <= 1) { alert('至少保留一条线路'); return; }
+    btn.closest('.line-row').remove();
+    renumber();
+  });
+  var form = list.closest('form');
+  if (form) form.addEventListener('submit', renumber);
 })();

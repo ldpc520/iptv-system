@@ -4,12 +4,13 @@ if ($page === 'dashboard') {
     $catN = (int)q1("SELECT COUNT(*) c FROM categories")['c'];
     $chN = (int)q1("SELECT COUNT(*) c FROM channels")['c'];
     $chOn = (int)q1("SELECT COUNT(*) c FROM channels WHERE enabled=1")['c'];
+    $lineN = (int)q1("SELECT COUNT(*) c FROM channel_lines WHERE enabled=1")['c'];
     $memN = (int)q1("SELECT COUNT(*) c FROM members")['c'];
     $memValid = (int)q1("SELECT COUNT(*) c FROM members WHERE status=1 AND expire_at > ?", [now()])['c'];
     $cardUnused = (int)q1("SELECT COUNT(*) c FROM cards WHERE status=0")['c'];
     $todaySub = (int)q1("SELECT COUNT(*) c FROM sub_logs WHERE date(created_at)=date('now','localtime')")['c'];
     echo '<div class="stat-grid">';
-    foreach ([['分类', $catN], ['频道（启用 ' . $chOn . '）', $chN], ['会员（有效 ' . $memValid . '）', $memN], ['未用卡密', $cardUnused], ['今日订阅拉取', $todaySub]] as [$label, $n]) {
+    foreach ([['分类', $catN], ['频道（启用 ' . $chOn . '）', $chN], ['启用线路', $lineN], ['会员（有效 ' . $memValid . '）', $memN], ['未用卡密', $cardUnused], ['今日订阅拉取', $todaySub]] as [$label, $n]) {
         echo '<div class="stat card rise"><div class="stat-num">' . $n . '</div><div class="muted">' . h($label) . '</div></div>';
     }
     echo '</div>';
@@ -81,20 +82,39 @@ if ($page === 'channels') {
     echo '<label>分类<select name="cat_id"><option value="0">未分类</option>';
     foreach ($cats as $c) echo '<option value="' . $c['id'] . '"' . ($edit && (int)$edit['cat_id'] === (int)$c['id'] ? ' selected' : '') . '>' . h($c['name']) . '</option>';
     echo '</select></label>';
-    echo '<label class="wide">播放地址<input name="url" required value="' . h($edit['url'] ?? '') . '" placeholder="https://…/index.m3u8"></label>';
     echo '<label>台标 logo（可选）<input name="logo" value="' . h($edit['logo'] ?? '') . '" placeholder="https://…/logo.png"></label>';
-    echo '<label>频道 UA（可选，覆盖全局）<input name="ua" value="' . h($edit['ua'] ?? '') . '" placeholder="留空用全局 UA"></label>';
-    echo '<label>频道 Referer（可选）<input name="referer" value="' . h($edit['referer'] ?? '') . '" placeholder="源站防盗链要求时填"></label>';
     echo '<label>排序<input type="number" name="sort" value="' . (int)($edit['sort'] ?? 0) . '"></label>';
-    $pm = $edit['protect_mode'] ?? 'follow';
-    echo '<label>源地址保护<select name="protect_mode">'
-        . '<option value="follow"' . ($pm === 'follow' ? ' selected' : '') . '>跟随分类/全局（默认）</option>'
-        . '<option value="proxy"' . ($pm === 'proxy' ? ' selected' : '') . '>强制代理（真实源不下发，吃带宽）</option>'
-        . '<option value="redirect"' . ($pm === 'redirect' ? ' selected' : '') . '>强制跳转（签名地址打开直接302真实源，单播源选这个）</option>'
-        . '<option value="direct"' . ($pm === 'direct' ? ' selected' : '') . '>强制直连（订阅直接显示真实源）</option>'
-        . '</select></label>';
     echo '<label class="switch-label">启用<label class="jelly"><input type="checkbox" name="enabled" ' . (!$edit || $edit['enabled'] ? 'checked' : '') . '><span></span></label></label>';
-    echo '<p class="muted wide">运营商单播源（联通/电信/移动）只认网内地址，云服务器代理连不上会超时，这类频道选「强制跳转」（或整类在分类管理里设强制跳转）；公网源想防盗选「强制代理」。频道没强制设置时跟随所在分类，分类也没设才看全局。拿不准就点列表里的「测试」，连不上会提示。udpxy 组播地址（/udp/239.x.x.x:端口）是 TS 流没有播放列表：轻量模式订阅里是签名地址，播放时服务器校验后 302 跳真实源、不转发不吃带宽（单播源靠播放器在网内直连）；选全代理会转发整条流，双倍吃带宽。</p>';
+    // 线路编辑器：一个频道多条线路，按运营商/省份定向。订阅按会员宽带自动选一条。
+    $editLines = $edit ? q("SELECT * FROM channel_lines WHERE channel_id=? ORDER BY sort ASC,id ASC", [$edit['id']]) : [];
+    if (!$editLines) $editLines = [['id' => 0, 'url' => '', 'operator' => '全网通', 'province' => '全国', 'protect_mode' => 'follow', 'ua' => '', 'referer' => '', 'sort' => 0, 'enabled' => 1]];
+    echo '<div class="wide lines-box"><div class="lines-head"><strong>线路（' . count($editLines) . ' 条）</strong>'
+        . '<span class="muted">广东联通用户走广东联通线路，电信/移动同理；没匹配走全网通。单播线路代理模式选「强制跳转」秒开。</span>'
+        . '<button class="btn btn-sm" type="button" id="addLineBtn">+ 添加线路</button></div>';
+    echo '<div id="chTestResult" class="test-result hidden"></div><div id="linesList">';
+    foreach ($editLines as $li => $ln) {
+        echo '<fieldset class="line-row"><legend>线路 ' . ($li + 1) . ' · ' . h(line_tag($ln)) . '</legend>';
+        echo '<input type="hidden" name="line_id[]" value="' . (int)$ln['id'] . '">';
+        echo '<label class="wide">播放地址<input name="line_url[]" value="' . h($ln['url']) . '" placeholder="https://…/index.m3u8"></label>';
+        echo '<label>运营商<select name="line_operator[]">' . operator_options(clean_operator($ln['operator'])) . '</select></label>';
+        echo '<label>省份<select name="line_province[]">' . province_options(clean_province($ln['province'])) . '</select></label>';
+        $lpm = $ln['protect_mode'] ?? 'follow';
+        echo '<label>代理模式<select name="line_mode[]">'
+            . '<option value="follow"' . ($lpm === 'follow' ? ' selected' : '') . '>跟随分类/全局</option>'
+            . '<option value="redirect"' . ($lpm === 'redirect' ? ' selected' : '') . '>强制跳转（单播选这个）</option>'
+            . '<option value="proxy"' . ($lpm === 'proxy' ? ' selected' : '') . '>强制代理</option>'
+            . '<option value="direct"' . ($lpm === 'direct' ? ' selected' : '') . '>强制直连</option></select></label>';
+        echo '<label>排序<input type="number" name="line_sort[]" value="' . (int)$ln['sort'] . '"></label>';
+        echo '<label>UA（可选）<input name="line_ua[]" value="' . h($ln['ua']) . '" placeholder="留空用全局 UA"></label>';
+        echo '<label>Referer（可选）<input name="line_referer[]" value="' . h($ln['referer']) . '" placeholder="源站防盗链要求时填"></label>';
+        echo '<label class="switch-label">启用<label class="jelly"><input type="checkbox" name="line_enabled[' . $li . ']" value="1" ' . ($ln['enabled'] ? 'checked' : '') . '><span></span></label></label>';
+        echo '<div class="line-ops">';
+        if ($edit && (int)$ln['id'] > 0) echo '<button class="btn btn-sm" type="button" data-ch-test="' . $edit['id'] . '" data-line-test="' . (int)$ln['id'] . '" data-ch-name="' . h($edit['name']) . '">测试这条线路</button>';
+        echo '<button class="btn btn-sm btn-danger" type="button" data-remove-line>删除线路</button></div>';
+        echo '</fieldset>';
+    }
+    echo '</div></div>';
+    echo '<p class="muted wide">选线优先级：同省同运营商 &gt; 同运营商全国 &gt; 同省全网通 &gt; 全网通全国 &gt; 任意启用线路。运营商单播线路（联通/电信/移动）只认网内地址，代理模式选「强制跳转」：订阅是签名地址，打开立即 302 让播放器在网内直连，秒开；公网全网通线路想防盗选「强制代理」。线路没强制设置时跟随所在分类，分类也没设才看全局。udpxy 组播地址（/udp/239.x.x.x:端口）是 TS 流没有播放列表，轻量模式自动 302；全代理转发整条流双倍吃带宽。</p>';
     echo '<div><button class="btn btn-primary morph" type="submit">保存频道</button> ';
     if ($edit) echo '<a class="btn" href="index.php?r=admin&page=channels">取消编辑</a>';
     echo '</div></form></section>';
@@ -107,20 +127,32 @@ if ($page === 'channels') {
     $total = (int)q1("SELECT COUNT(*) c FROM channels ch" . $whereSql, $params)['c'];
     $per = 20; $pages = max(1, (int)ceil($total / $per)); $p = min($pages, max(1, (int)($_GET['p'] ?? 1)));
     $rows = q("SELECT ch.*, c.name cat_name, c.protect_mode cat_protect_mode FROM channels ch LEFT JOIN categories c ON c.id=ch.cat_id" . $whereSql . " ORDER BY ch.cat_id, ch.sort ASC, ch.id ASC LIMIT $per OFFSET " . (($p - 1) * $per), $params);
+    $linesByCh = [];
+    if ($rows) {
+        $ids = implode(',', array_map(fn($r) => (int)$r['id'], $rows));
+        foreach (q("SELECT * FROM channel_lines WHERE channel_id IN ($ids) ORDER BY channel_id,sort ASC,id ASC") as $l) $linesByCh[(int)$l['channel_id']][] = $l;
+    }
     echo '<section class="card rise"><h2>频道列表（' . $total . '）</h2>';
     echo '<form method="get" class="form form-inline filter-form"><input type="hidden" name="r" value="admin"><input type="hidden" name="page" value="channels">';
     echo '<label>搜索<input name="q" value="' . h($qStr) . '" placeholder="频道名"></label><label>分类<select name="cat"><option value="">全部分类</option><option value="0"' . ($catFilter === '0' ? ' selected' : '') . '>未分类</option>';
     foreach ($cats as $c) echo '<option value="' . $c['id'] . '"' . ($catFilter === (string)$c['id'] ? ' selected' : '') . '>' . h($c['name']) . '</option>';
     echo '</select></label><button class="btn" type="submit">筛选</button>';
-    echo '<a class="btn" href="index.php?r=export&type=txt">导出 TXT</a><a class="btn" href="index.php?r=export&type=m3u">导出 M3U</a></form>';
-    echo '<div id="chTestResult" class="test-result hidden"></div>';
+    echo '<a class="btn" href="index.php?r=export&type=txt&operator=all">导出全部线路 TXT</a><a class="btn" href="index.php?r=export&type=m3u&operator=all">导出全部线路 M3U</a></form>';
+    echo '<form method="get" class="form form-inline filter-form"><input type="hidden" name="r" value="export">'
+        . '<label>按运营商导出<select name="operator">' . operator_options('联通') . '</select></label>'
+        . '<label>省份<select name="province">' . province_options('全国') . '</select></label>'
+        . '<label>格式<select name="type"><option value="m3u">M3U</option><option value="txt">TXT</option></select></label>'
+        . '<button class="btn" type="submit">导出该运营商线路</button><span class="muted">每频道按选线规则只出一行</span></form>';
     echo '<form method="post" data-confirm="批量删除选中的频道？">' . csrf_field() . '<input type="hidden" name="a" value="ch_batch_delete">';
-    echo '<div class="table-wrap"><table><thead><tr><th><input type="checkbox" id="checkAll"></th><th>频道名</th><th>分类</th><th>播放地址</th><th>UA</th><th>保护</th><th>启用</th><th>操作</th></tr></thead><tbody>';
+    echo '<div class="table-wrap"><table><thead><tr><th><input type="checkbox" id="checkAll"></th><th>频道名</th><th>分类</th><th>线路</th><th>主线路地址</th><th>保护</th><th>启用</th><th>操作</th></tr></thead><tbody>';
     foreach ($rows as $row) {
         echo '<tr><td><input type="checkbox" class="row-check" name="ids[]" value="' . $row['id'] . '"></td>';
         echo '<td>' . ($row['logo'] ? '<img class="logo" src="' . h($row['logo']) . '" alt="" onerror="this.remove()"> ' : '') . h($row['name']) . '</td>';
-        echo '<td>' . h($row['cat_name'] ?? '未分类') . '</td><td class="url-cell" title="' . h($row['url']) . '">' . h($row['url']) . '</td>';
-        echo '<td>' . ($row['ua'] !== '' ? '<span title="' . h($row['ua']) . '">专属</span>' : '<span class="muted">全局</span>') . '</td>';
+        echo '<td>' . h($row['cat_name'] ?? '未分类') . '</td>';
+        $rlines = $linesByCh[(int)$row['id']] ?? [];
+        $tags = array_map(fn($l) => line_tag($l) . ((int)$l['enabled'] ? '' : '(停)'), $rlines);
+        echo '<td>' . count($rlines) . ' 条' . ($tags ? '<br><span class="muted">' . h(implode(' / ', $tags)) . '</span>' : '') . '</td>';
+        echo '<td class="url-cell" title="' . h($row['url']) . '">' . h($row['url']) . '</td>';
         $pmLabel = ($row['protect_mode'] ?? 'follow') === 'follow'
             ? '跟随（' . protect_mode_label(effective_protect_mode($row, $row['cat_protect_mode'] ?? 'follow')) . '）'
             : protect_mode_label($row['protect_mode']);
@@ -145,7 +177,11 @@ if ($page === 'import') {
     echo '<section class="card rise"><h2>批量导入频道</h2><p class="muted">粘贴 txt 或 m3u 文本，自动识别。txt 用「分类,#genre#」分段；m3u 读 group-title 和 tvg-logo。没有的分类会自动建。</p>';
     echo '<form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="import">';
     echo '<label>频道文本<textarea name="text" rows="14" required placeholder="央视,#genre#&#10;CCTV1 综合,https://example.com/cctv1.m3u8&#10;&#10;或 m3u：&#10;#EXTM3U&#10;#EXTINF:-1 group-title=&quot;央视&quot;,CCTV1 综合&#10;https://example.com/cctv1.m3u8"></textarea></label>';
-    echo '<label class="switch-label">重复地址跳过<label class="jelly"><input type="checkbox" name="dedupe" checked><span></span></label></label>';
+    echo '<div class="form-grid"><label>整批线路运营商（导入广东联通单播表就选联通）<select name="operator">' . operator_options('全网通') . '</select></label>';
+    echo '<label>整批线路省份<select name="province">' . province_options('全国') . '</select></label>';
+    echo '<label>整批线路代理模式<select name="protect_mode"><option value="follow">跟随分类/全局</option><option value="redirect">强制跳转（单播表选这个）</option><option value="proxy">强制代理</option><option value="direct">强制直连</option></select></label></div>';
+    echo '<p class="muted">同分类同名频道会自动合并为多线路：先导全网通表，再导广东联通表，同名频道就挂上第二条广东联通线路，不会重复建频道。会员按自己绑定的运营商/省份自动选线。</p>';
+    echo '<label class="switch-label">重复线路跳过<label class="jelly"><input type="checkbox" name="dedupe" checked><span></span></label></label>';
     echo '<button class="btn btn-primary morph" type="submit">开始导入</button></form></section>';
 }
 
@@ -158,15 +194,17 @@ if ($page === 'members') {
     echo '<label>用户名<input name="username" required placeholder="2-20 位"></label>';
     echo '<label>密码<input name="password" required placeholder="至少 6 位"></label>';
     echo '<label>开通天数<input type="number" name="days" value="30" min="0" max="3650"></label>';
+    echo '<label>运营商<select name="operator">' . operator_options('全网通') . '</select></label>';
+    echo '<label>省份<select name="province">' . province_options('全国') . '</select></label>';
     echo '<button class="btn btn-primary morph" type="submit">添加会员</button></form></section>';
     echo '<section class="card rise"><h2>会员管理（' . count($rows) . '）</h2>';
     echo '<form method="get" class="form form-inline"><input type="hidden" name="r" value="admin"><input type="hidden" name="page" value="members"><label>搜索用户名<input name="q" value="' . h($qStr) . '"></label><button class="btn" type="submit">搜索</button></form>';
-    echo '<div class="table-wrap"><table><thead><tr><th>用户名</th><th>到期时间</th><th>状态</th><th>订阅拉取</th><th>24h 拉取</th><th>播放</th><th>24h IP 数</th><th>最后拉取</th><th>操作</th></tr></thead><tbody>';
+    echo '<div class="table-wrap"><table><thead><tr><th>用户名</th><th>宽带</th><th>到期时间</th><th>状态</th><th>订阅拉取</th><th>24h 拉取</th><th>播放</th><th>24h IP 数</th><th>最后拉取</th><th>操作</th></tr></thead><tbody>';
     foreach ($rows as $m) {
         $valid = member_valid($m);
         $delAt = member_delete_at($m);
         $delNote = $delAt ? '（' . max(0, (int)ceil(($delAt - time()) / 86400)) . ' 天后自动删除）' : '';
-        echo '<tr><td>' . h($m['username']) . '</td><td>' . h($m['expire_at'] ?? '未开通') . ($valid ? '（剩 ' . days_left($m) . ' 天）' : $delNote) . '</td>';
+        echo '<tr><td>' . h($m['username']) . '</td><td>' . h(clean_province($m['province'] ?? '全国') === '全国' ? clean_operator($m['operator'] ?? '全网通') : clean_province($m['province']) . clean_operator($m['operator'] ?? '全网通')) . '</td><td>' . h($m['expire_at'] ?? '未开通') . ($valid ? '（剩 ' . days_left($m) . ' 天）' : $delNote) . '</td>';
         echo '<td>' . ((int)$m['status'] !== 1 ? '<span class="status-bad">已禁用</span>' : ($valid ? '<span class="status-ok">有效</span>' : '<span class="status-bad">已到期</span>')) . '</td>';
         echo '<td>' . (int)$m['sub_count'] . ' 次</td>';
         $pull24 = member_pull_count_24h((int)$m['id']); $pullLim = (int)setting('sub_pull_limit_1h', '30');
@@ -175,6 +213,7 @@ if ($page === 'members') {
         $ipN = member_ip_count_24h((int)$m['id']); $ipLimit = (int)setting('max_ips_24h', '3');
         echo '<td>' . ($ipLimit > 0 && $ipN >= $ipLimit ? '<span class="status-bad">' . $ipN . '（达上限）</span>' : $ipN) . '</td>'; echo '<td>' . h($m['last_sub_at'] ?? '-') . ($m['last_sub_ip'] ? '<br><span class="muted">' . h($m['last_sub_ip']) . '</span>' : '') . '</td>';
         echo '<td class="ops">';
+        echo '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="member_network"><input type="hidden" name="id" value="' . $m['id'] . '"><select name="operator" title="运营商">' . operator_options(clean_operator($m['operator'] ?? '全网通')) . '</select><select name="province" title="省份">' . province_options(clean_province($m['province'] ?? '全国')) . '</select><button class="btn btn-sm" type="submit">改宽带</button></form>';
         echo '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="member_add_days"><input type="hidden" name="id" value="' . $m['id'] . '"><input type="number" name="days" value="30" class="days-input" title="加减天数"><button class="btn btn-sm" type="submit">加天数</button></form>';
         echo '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="member_toggle"><input type="hidden" name="id" value="' . $m['id'] . '"><button class="btn btn-sm" type="submit">' . ((int)$m['status'] ? '禁用' : '启用') . '</button></form>';
         echo '<form method="post" class="inline" data-confirm="重置该会员订阅地址？旧地址立即失效。">' . csrf_field() . '<input type="hidden" name="a" value="member_reset_token"><input type="hidden" name="id" value="' . $m['id'] . '"><button class="btn btn-sm" type="submit">重置订阅</button></form>';
@@ -256,6 +295,8 @@ if ($page === 'settings') {
     echo '</select></label>';
     echo '<p class="muted">签名地址解决的是代理地址被转发长期使用的问题；解决不了单播源云服务器连不上的问题，那个靠频道设「强制直连」。</p>';
     echo '<p class="muted">直连模式下真实源地址就在订阅里，会员把订阅转发出去，别人能看，但 IP 上限和拉取上限会卡住共享，指纹能查出是谁发的。真要连源都不给人看，只能开代理吃带宽，二选一。</p></div>';
+    echo '<div class="palette-field"><span class="palette-title">版本检测与速度</span>';
+    echo '<p class="muted">只在首次打开后台或刷新后台时检测一次新版（异步进行，不阻塞页面打开），切换标签页不检测、直接用缓存显示角标；升级页可手动「立即检测」。后台打开慢多半是服务器没开 OPcache：宝塔 → 软件商店 → PHP 设置 → 性能调整/扩展里开启 OPcache 后重启 PHP，页面响应会明显变快。</p></div>';
     echo '<div class="palette-field"><span class="palette-title">会员过期处理</span>';
     echo '<label>过期保留天数（默认 30 天）。过期后订阅马上失效、不能重置地址，但账号先保留这段时间，会员登录兑换新卡密就能续费恢复；超过保留天数还没续费，账号自动删除（卡密使用记录保留）。填 0 = 过期就删，会员没有续费机会，慎用<input type="number" name="expire_grace_days" min="0" max="3650" value="' . expire_grace_days() . '"></label>';
     echo '<p class="muted">自动删除靠有人访问时检查、宝塔计划任务触发地址、打开后台会员列表这三路触发，不用单独挂任务。</p></div>';
@@ -432,7 +473,7 @@ if ($page === 'upgrade') {
     $lastLog = up_last_log();
     echo '<section class="card rise"><h2>在线升级</h2><ol class="timeline">'
         . '<li><span class="tl-dot"></span><div><strong>当前版本 v' . APP_VERSION . '</strong><p>'
-        . ($updateInfo ? '发现新版本 v' . h($updateInfo['version']) . ($updateInfo['notes'] ? '：' . h($updateInfo['notes']) : '') : '已是最新版本（每次打开后台自动检测）')
+        . ($updateInfo ? '发现新版本 v' . h($updateInfo['version']) . ($updateInfo['notes'] ? '：' . h($updateInfo['notes']) : '') : '已是最新版本（首次打开/刷新后台时检测一次，切页不检测）')
         . '</p></div></li>'
         . '<li><span class="tl-dot"></span><div><strong>最近升级记录</strong><p>' . ($lastLog !== '' ? h($lastLog) : '暂无升级记录，升级后日志写入 data/upgrade.log') . '</p></div></li></ol>';
     if (!class_exists('ZipArchive')) {
@@ -446,8 +487,8 @@ if ($page === 'upgrade') {
                 . '<button class="btn btn-primary morph" type="submit">升级到 v' . h($updateInfo['version']) . '</button></form>';
         } else {
             echo '<form method="post">' . csrf_field()
-                . '<input type="hidden" name="a" value="upgrade_remote">'
-                . '<button class="btn" type="submit">立即检查新版</button></form>';
+                . '<input type="hidden" name="a" value="upgrade_check">'
+                . '<button class="btn" type="submit">立即检测新版</button></form>';
         }
         echo '<h3>上传升级包</h3><form method="post" enctype="multipart/form-data" class="form" data-confirm="确定用这个压缩包升级？旧程序会自动备份。">' . csrf_field()
             . '<label>新版 zip（根目录含 index.php，或只含一个源码文件夹）<input type="file" name="upgrade_file" accept=".zip,application/zip" required></label>'

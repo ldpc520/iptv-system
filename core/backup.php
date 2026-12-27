@@ -773,6 +773,11 @@ function bk_maybe_run(): void
     static $registered = false;
     if ($registered) return;
     $registered = true;
+    // 节流：伪定时每小时最多检查一次到期状态，不要每次页面加载都读整套备份设置。
+    // 定时备份间隔最短每天，小时级检查足够准时；宝塔计划任务触发不受影响。
+    $last = (int)setting('bk_maybe_at', '0');
+    if (time() - $last < 3600) return;
+    set_setting('bk_maybe_at', (string)time());
     register_shutdown_function(function () {
         try {
             $s = bk_settings();

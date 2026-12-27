@@ -2,3 +2,8 @@ Options -Indexes
 <FilesMatch "\.(db|sqlite|log)$">
 Require all denied
 </FilesMatch>
+
+# 静态资源缓存（文件名带 ?v=文件时间戳，改版自动失效，可放心长缓存）
+<FilesMatch "\.(css|js|png|jpg|jpeg|gif|svg|ico|woff2)$">
+Header set Cache-Control "public, max-age=2592000, immutable"
+</FilesMatch>
