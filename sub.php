@@ -1,6 +1,6 @@
 <?php
 // 会员订阅地址：sub.php?token=xxx&type=txt|m3u（type 缺省 m3u）
-// 开启源地址保护（默认开）时，订阅里每条频道都是带 token 的 play.php 代理地址，真实源不下发。
+// 源地址保护代理默认关（吃带宽），订阅直连真实源；防盗靠 IP 上限、拉取频率、指纹溯源。
 require __DIR__ . '/core/app.php';
 security_headers();
 header('X-Robots-Tag: noindex, nofollow');
@@ -20,7 +20,17 @@ if (!$m) {
 if ((int)$m['status'] !== 1) { http_response_code(403); exit("账号已被禁用，订阅暂停。如有疑问请联系管理员。\n"); }
 if (!$m['expire_at'] || strtotime($m['expire_at']) <= time()) {
     http_response_code(403);
-    exit("会员已到期（到期时间：" . ($m['expire_at'] ?: '未开通') . "），续期后订阅自动恢复。\n");
+    exit("会员已到期（到期时间：" . ($m['expire_at'] ?: '未开通') . "），续费请购买新卡密重新注册，或联系管理员。\n");
+}
+if (token_rotate_due($m)) {
+    ex("UPDATE members SET token=?, token_rotated_at=? WHERE id=?", [new_token(), now(), $m['id']]);
+    http_response_code(403);
+    exit("订阅地址已按安全策略自动轮换，旧地址失效。请登录会员中心复制新地址填回播放器。\n");
+}
+$pullLimit = (int)setting('sub_pull_limit_1h', '30');
+if ($pullLimit > 0 && member_pull_count_1h((int)$m['id']) >= $pullLimit) {
+    http_response_code(429);
+    exit("订阅拉取太频繁（1 小时上限 $pullLimit 次），疑似地址外泄。正常播放器几小时才拉一次，如本人使用请稍后再试或联系管理员。\n");
 }
 if (member_ip_over_limit($m)) {
     http_response_code(403);
@@ -28,7 +38,7 @@ if (member_ip_over_limit($m)) {
 }
 ex("UPDATE members SET sub_count=sub_count+1, last_sub_at=?, last_sub_ip=? WHERE id=?", [now(), client_ip(), $m['id']]);
 ex("INSERT INTO sub_logs(member_id,type,ip,created_at) VALUES(?,?,?,?)", [$m['id'], $type, client_ip(), now()]);
-$protect = setting('source_protect', '1') === '1';
+$protect = setting('source_protect', '0') === '1';
 $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
 $base = $scheme . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/'), '/') . '/';
-echo build_playlist($type, true, $protect ? $token : '', $base);
+echo build_playlist($type, true, $protect ? $token : '', $base, $m);

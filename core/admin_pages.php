@@ -126,15 +126,24 @@ if ($page === 'import') {
 if ($page === 'members') {
     $qStr = trim($_GET['q'] ?? '');
     $rows = $qStr !== '' ? q("SELECT * FROM members WHERE username LIKE ? ORDER BY id DESC", ['%' . $qStr . '%']) : q("SELECT * FROM members ORDER BY id DESC");
+    echo '<section class="card rise"><h2>手动添加会员</h2><p class="muted">正常会员靠卡密注册；这里手动加号给熟人或补单用。</p>';
+    echo '<form method="post" class="form form-inline">' . csrf_field() . '<input type="hidden" name="a" value="member_create">';
+    echo '<label>用户名<input name="username" required placeholder="2-20 位"></label>';
+    echo '<label>密码<input name="password" required placeholder="至少 6 位"></label>';
+    echo '<label>开通天数<input type="number" name="days" value="30" min="0" max="3650"></label>';
+    echo '<button class="btn btn-primary morph" type="submit">添加会员</button></form></section>';
     echo '<section class="card rise"><h2>会员管理（' . count($rows) . '）</h2>';
     echo '<form method="get" class="form form-inline"><input type="hidden" name="r" value="admin"><input type="hidden" name="page" value="members"><label>搜索用户名<input name="q" value="' . h($qStr) . '"></label><button class="btn" type="submit">搜索</button></form>';
-    echo '<div class="table-wrap"><table><thead><tr><th>用户名</th><th>到期时间</th><th>状态</th><th>订阅拉取</th><th>播放</th><th>24h IP 数</th><th>最后拉取</th><th>操作</th></tr></thead><tbody>';
+    echo '<div class="table-wrap"><table><thead><tr><th>用户名</th><th>到期时间</th><th>状态</th><th>订阅拉取</th><th>24h 拉取</th><th>播放</th><th>24h IP 数</th><th>最后拉取</th><th>操作</th></tr></thead><tbody>';
     foreach ($rows as $m) {
         $valid = member_valid($m);
         echo '<tr><td>' . h($m['username']) . '</td><td>' . h($m['expire_at'] ?? '未开通') . ($valid ? '（剩 ' . days_left($m) . ' 天）' : '') . '</td>';
         echo '<td>' . ((int)$m['status'] !== 1 ? '<span class="status-bad">已禁用</span>' : ($valid ? '<span class="status-ok">有效</span>' : '<span class="status-bad">已到期</span>')) . '</td>';
-        echo '<td>' . (int)$m['sub_count'] . ' 次</td><td>' . (int)($m['play_count'] ?? 0) . ' 次</td>';
-        $ipN = member_ip_count_24h((int)$m['id']); $ipLimit = (int)setting('max_ips_24h', '0');
+        echo '<td>' . (int)$m['sub_count'] . ' 次</td>';
+        $pull24 = member_pull_count_24h((int)$m['id']); $pullLim = (int)setting('sub_pull_limit_1h', '30');
+        echo '<td>' . ($pullLim > 0 && $pull24 > $pullLim * 4 ? '<span class="status-bad">' . $pull24 . ' 次（异常）</span>' : $pull24 . ' 次') . '</td>';
+        echo '<td>' . (int)($m['play_count'] ?? 0) . ' 次</td>';
+        $ipN = member_ip_count_24h((int)$m['id']); $ipLimit = (int)setting('max_ips_24h', '3');
         echo '<td>' . ($ipLimit > 0 && $ipN >= $ipLimit ? '<span class="status-bad">' . $ipN . '（达上限）</span>' : $ipN) . '</td>'; echo '<td>' . h($m['last_sub_at'] ?? '-') . ($m['last_sub_ip'] ? '<br><span class="muted">' . h($m['last_sub_ip']) . '</span>' : '') . '</td>';
         echo '<td class="ops">';
         echo '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="member_add_days"><input type="hidden" name="id" value="' . $m['id'] . '"><input type="number" name="days" value="30" class="days-input" title="加减天数"><button class="btn btn-sm" type="submit">加天数</button></form>';
@@ -153,7 +162,7 @@ if ($page === 'cards') {
     echo '<label>备注/批次说明<input name="note" placeholder="如 闲鱼第一批"></label>';
     echo '<button class="btn btn-primary morph" type="submit">生成</button>';
     echo '<a class="btn" href="index.php?r=export_cards">导出未用卡密</a></form>';
-    echo '<p class="muted">数量填 1 就是单张。卡密格式 XXXX-XXXX-XXXX-XXXX，已去掉易混字符。</p></section>';
+    echo '<p class="muted">数量填 1 就是单张。卡密格式 XXXX-XXXX-XXXX-XXXX，已去掉易混字符。会员注册时填卡密开通，没有卡密注册不了。</p></section>';
     $status = $_GET['status'] ?? ''; $batch = $_GET['batch'] ?? '';
     $where = []; $params = [];
     if ($status !== '') { $where[] = 'c.status=?'; $params[] = (int)$status; }
@@ -164,7 +173,7 @@ if ($page === 'cards') {
     echo '<label>状态<select name="status"><option value="">全部</option>';
     foreach ([0 => '未用', 1 => '已用', 2 => '作废'] as $k => $label) echo '<option value="' . $k . '"' . ($status === (string)$k ? ' selected' : '') . '>' . $label . '</option>';
     echo '</select></label><label>批次<input name="batch" value="' . h($batch) . '" placeholder="批次号"></label><button class="btn" type="submit">筛选</button></form>';
-    echo '<div class="table-wrap"><table><thead><tr><th>卡密</th><th>天数</th><th>状态</th><th>批次/备注</th><th>使用者</th><th>兑换时间</th><th>操作</th></tr></thead><tbody>';
+    echo '<div class="table-wrap"><table><thead><tr><th>卡密</th><th>天数</th><th>状态</th><th>批次/备注</th><th>使用者</th><th>注册使用时间</th><th>操作</th></tr></thead><tbody>';
     foreach ($rows as $c) {
         $st = [0 => '<span class="status-ok">未用</span>', 1 => '<span class="muted">已用</span>', 2 => '<span class="status-bad">作废</span>'][(int)$c['status']];
         echo '<tr><td class="mono">' . h($c['code']) . '</td><td>' . (int)$c['days'] . '</td><td>' . $st . '</td>';
@@ -190,11 +199,14 @@ if ($page === 'settings') {
     foreach ($presets as $label => $ua) echo '<button class="btn btn-sm preset-ua" type="button" data-ua="' . h($ua) . '">' . h($label) . '</button>';
     echo '<button class="btn btn-sm preset-ua" type="button" data-ua="">清空</button></div>';
     echo '<p class="muted">m3u 订阅会带 #EXTVLCOPT:http-user-agent，txt 订阅首行带 #UA= 注释。频道单独填了 UA 时以频道为准。</p>';
-    echo '<div class="palette-field"><span class="palette-title">防白嫖 / 源地址保护</span>';
-    echo '<label class="switch-label">源地址保护（默认开）：订阅里每条频道都是带 token 的本站代理地址，真实源不下发，过期/重置后播放立刻失效。关掉则订阅直接给真实源地址（快、不吃服务器带宽，但地址一泄露就能绕过会员白嫖）<label class="jelly"><input type="checkbox" name="source_protect" ' . (setting('source_protect', '1') === '1' ? 'checked' : '') . '><span></span></label></label>';
-    echo '<label class="switch-label">允许内网源（自家 udpxy 等 192.168 源才开；关着可防导入的恶意源把服务器当内网跳板）<label class="jelly"><input type="checkbox" name="allow_lan_source" ' . (setting('allow_lan_source', '0') === '1' ? 'checked' : '') . '><span></span></label></label>';
-    echo '<label>每会员 24 小时 IP 上限（0=不限；超限的新 IP 拉订阅/播放会被拒，老 IP 不受影响。填 3~5 可防订阅地址外泄共享）<input type="number" name="max_ips_24h" min="0" max="100" value="' . (int)setting('max_ips_24h', '0') . '"></label>';
-    echo '<p class="muted">保护开启后播放流量走本站服务器转发，观众越多带宽吃得越多；服务器带宽小、源又不怕泄露时可以关。rtmp/rtsp/udp 源没法走 HTTP 代理，订阅里仍是原地址。</p></div>';
+    echo '<div class="palette-field"><span class="palette-title">防盗设置（默认都不吃带宽）</span>';
+    echo '<label>每会员 24 小时 IP 上限（默认 3，0=不限）。家里电视+手机+电脑够用了；订阅地址被转发共享时，超限的新 IP 拉不到订阅，老 IP 不受影响<input type="number" name="max_ips_24h" min="0" max="100" value="' . (int)setting('max_ips_24h', '3') . '"></label>';
+    echo '<label>每会员每小时订阅拉取上限（默认 30 次，0=不限）。正常播放器几小时才拉一次；地址外泄被一堆人拉时会撞上限被拒<input type="number" name="sub_pull_limit_1h" min="0" max="10000" value="' . (int)setting('sub_pull_limit_1h', '30') . '"></label>';
+    echo '<label>订阅地址自动轮换（天，0=关）。开了之后每 N 天地址自动换新、旧的失效，防地址被长期转发；代价是会员要到会员中心复制新地址填回播放器，容易来问你<input type="number" name="token_rotate_days" min="0" max="365" value="' . (int)setting('token_rotate_days', '0') . '"></label>';
+    echo '<label class="switch-label">泄露指纹（默认开）：每个会员订阅的频道顺序做轻微的专属微调，m3u 里带一行会员标识注释（播放器忽略）。订阅被转发泄露时，在「泄露溯源」粘贴泄露内容就能定位是哪个会员，查到后禁用或重置他的订阅<label class="jelly"><input type="checkbox" name="fingerprint" ' . (setting('fingerprint', '1') === '1' ? 'checked' : '') . '><span></span></label></label>';
+    echo '<label class="switch-label">源地址保护代理（默认关，吃带宽）：订阅里每条频道换成本站代理地址，真实源不下发、过期播放立刻失效。代价是每个观众的播放流量都走你的服务器转发，观众越多带宽吃得越多，不划算一般别开<label class="jelly"><input type="checkbox" name="source_protect" ' . (setting('source_protect', '0') === '1' ? 'checked' : '') . '><span></span></label></label>';
+    echo '<label class="switch-label">允许内网源（只对上面的代理生效；自家 udpxy 等 192.168 源才开，关着可防导入的恶意源把服务器当内网跳板）<label class="jelly"><input type="checkbox" name="allow_lan_source" ' . (setting('allow_lan_source', '0') === '1' ? 'checked' : '') . '><span></span></label></label>';
+    echo '<p class="muted">直连模式下真实源地址就在订阅里，会员把订阅转发出去，别人能看，但 IP 上限和拉取上限会卡住共享，指纹能查出是谁发的。真要连源都不给人看，只能开代理吃带宽，二选一。</p></div>';
     echo '<div class="palette-field"><span class="palette-title">主题配色（素雅双色，点选即时预览，保存后全站生效）</span><div class="palette-grid" id="paletteGrid">';
     $curPalette = theme_palette_key();
     foreach (theme_palettes() as $key => $p) {
@@ -388,4 +400,33 @@ if ($page === 'upgrade') {
             . '<button class="btn" type="submit" name="a" value="upgrade_local">从本地文件升级</button></form>';
     }
     echo '</section>';
+}
+
+if ($page === 'fingerprint') {
+    echo '<section class="card rise"><h2>泄露溯源</h2>';
+    echo '<p class="muted">发现订阅被转发到外面时，把泄露的订阅内容（txt 或 m3u 全文）粘贴进来。系统先看 m3u 里的会员标识行，再按每个会员专属的频道顺序比对，匹配率最高的那个就是泄露源。查到后去会员管理禁用他，或重置他的订阅地址。</p>';
+    echo '<form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="fingerprint_query">';
+    echo '<label>泄露的订阅内容<textarea name="text" rows="12" required placeholder="把泄露的 txt / m3u 订阅全文粘贴到这里"></textarea></label>';
+    echo '<button class="btn btn-primary morph" type="submit">开始比对</button></form></section>';
+    $fp = $_SESSION['fp_result'] ?? null;
+    if ($fp !== null) {
+        unset($_SESSION['fp_result']);
+        echo '<section class="card rise"><h2>比对结果</h2>';
+        if (!empty($fp['code_member'])) {
+            echo '<p class="status-bad">标识行直接指向会员：' . h($fp['code_member']['username']) . '（ID ' . (int)$fp['code_member']['id'] . '）</p>';
+        }
+        if (($fp['names'] ?? 0) < 2) {
+            echo '<p class="muted">没解析出频道顺序（只解析到 ' . (int)($fp['names'] ?? 0) . ' 个频道名），粘贴完整订阅再试。</p>';
+        } elseif (!empty($fp['ranking'])) {
+            echo '<div class="table-wrap"><table><thead><tr><th>会员</th><th>顺序匹配率</th><th>匹配频道</th><th>操作</th></tr></thead><tbody>';
+            foreach ($fp['ranking'] as $row) {
+                echo '<tr><td>' . h($row['username']) . '（ID ' . (int)$row['id'] . '）</td>';
+                echo '<td>' . ((int)$row['pct'] >= 90 ? '<span class="status-bad">' . (int)$row['pct'] . '%</span>' : (int)$row['pct'] . '%') . '</td>';
+                echo '<td>' . (int)$row['match'] . ' / ' . (int)$row['total'] . '</td>';
+                echo '<td class="ops"><a class="btn btn-sm" href="index.php?r=admin&page=members&q=' . urlencode($row['username']) . '">去处理</a></td></tr>';
+            }
+            echo '</tbody></table></div><p class="muted">匹配率 100% 基本就是他；频道增删过的话匹配率会降一些，但最高那个仍然最可疑。</p>';
+        }
+        echo '</section>';
+    }
 }

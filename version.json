@@ -1,5 +1,5 @@
 {
-  "version": "1.2.0",
+  "version": "1.3.0",
   "url": "https://gh-proxy.com/https://github.com/ldpc520/iptv-system/archive/refs/heads/main.zip",
-  "notes": "防白嫖审计修复：源地址保护（订阅每条频道带token走本站代理，真实源不下发）、兑换竞态/爆破限流、IP上限、数据库暴露自检"
+  "notes": "注册必须使用卡密、会员中心只保留订阅地址和重置；源地址保护代理改默认关（不吃带宽），防盗改走 IP 上限默认3、拉取频率限制、泄露指纹溯源、token 自动轮换可选"
 }

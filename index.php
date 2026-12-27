@@ -53,60 +53,57 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         login_fail($u); flash('用户名或密码不对', 'err'); redirect('index.php?r=login');
     }
     if ($a === 'member_register') {
-        if (rate_limited('register:' . client_ip(), 10, 86400)) { flash('注册太频繁，明天再试', 'err'); redirect('index.php?r=register'); }
+        // 注册必须使用卡密：卡有效才建号并按卡天数开通，卡同时核销；失败不建号、不耗卡
+        if (rate_limited('register:' . client_ip(), 20, 86400, false)
+            || rate_limited('regcard:' . client_ip(), 10, 3600, false)) {
+            flash('注册尝试太频繁，稍后再试', 'err'); redirect('index.php?r=register');
+        }
         $u = trim($_POST['username'] ?? ''); $p = $_POST['password'] ?? '';
-        if (!preg_match('/^[A-Za-z0-9_\x{4e00}-\x{9fa5}]{2,20}$/u', $u) || strlen($p) < 6) { flash('用户名 2-20 位（字母/数字/中文/下划线），密码至少 6 位', 'err'); redirect('index.php?r=register'); }
-        if (q1("SELECT id FROM members WHERE username=?", [$u])) { flash('这个用户名已被注册', 'err'); redirect('index.php?r=register'); }
-        ex("INSERT INTO members(username,pass_hash,token,created_at) VALUES(?,?,?,?)", [$u, password_hash($p, PASSWORD_DEFAULT), new_token(), now()]);
-        $_SESSION['member_id'] = (int)db()->lastInsertId(); session_regenerate_id(true);
-        flash('注册成功，用卡密兑换开通会员'); redirect('index.php?r=member');
+        $code = strtoupper(trim($_POST['code'] ?? ''));
+        $fail = function (string $msg) {
+            rate_limited('register:' . client_ip(), 20, 86400);
+            rate_limited('regcard:' . client_ip(), 10, 3600);
+            flash($msg, 'err'); redirect('index.php?r=register');
+        };
+        if (!preg_match('/^[A-Za-z0-9_\x{4e00}-\x{9fa5}]{2,20}$/u', $u) || strlen($p) < 6) $fail('用户名 2-20 位（字母/数字/中文/下划线），密码至少 6 位');
+        if ($code === '') $fail('注册需要卡密，请先购买卡密再注册');
+        $pdo = db();
+        $pdo->exec('BEGIN IMMEDIATE');
+        try {
+            if (q1("SELECT id FROM members WHERE username=?", [$u])) { $pdo->exec('ROLLBACK'); $fail('这个用户名已被注册'); }
+            $card = q1("SELECT * FROM cards WHERE code=?", [$code]);
+            if (!$card || (int)$card['status'] !== 0) {
+                $pdo->exec('ROLLBACK');
+                $fail(!$card ? '卡密不存在，检查一下有没有输错' : ((int)$card['status'] === 1 ? '这张卡密已经用过了' : '这张卡密已作废'));
+            }
+            $expire = date('Y-m-d H:i:s', time() + (int)$card['days'] * 86400);
+            ex("INSERT INTO members(username,pass_hash,token,expire_at,token_rotated_at,created_at) VALUES(?,?,?,?,?,?)",
+               [$u, password_hash($p, PASSWORD_DEFAULT), new_token(), $expire, now(), now()]);
+            $mid = (int)$pdo->lastInsertId();
+            $st = $pdo->prepare("UPDATE cards SET status=1, used_by=?, used_at=? WHERE id=? AND status=0");
+            $st->execute([$mid, now(), $card['id']]);
+            if ($st->rowCount() !== 1) { $pdo->exec('ROLLBACK'); $fail('这张卡密已经用过了'); }
+            $pdo->exec('COMMIT');
+        } catch (Throwable $e) {
+            try { $pdo->exec('ROLLBACK'); } catch (Throwable $ignored) {}
+            $fail('注册失败，请重试');
+        }
+        $_SESSION['member_id'] = $mid; session_regenerate_id(true);
+        flash('注册成功，已开通 ' . (int)$card['days'] . ' 天，到期时间 ' . $expire);
+        redirect('index.php?r=member');
     }
     if ($a === 'logout') { unset($_SESSION['admin_id'], $_SESSION['member_id']); redirect('index.php?r=login'); }
 
-    // 会员动作
+    // 会员动作：只有重置订阅地址。卡密兑换、改密码已停用（续费靠新卡密重新注册或管理员加天数）
     $me = member();
-    if ($me && in_array($a, ['redeem', 'reset_my_token', 'member_password'], true)) {
-        if ($a === 'redeem') {
-            if (rate_limited('redeem:' . $me['id'] . ':' . client_ip(), 10, 3600, false)) {
-                flash('兑换失败次数过多，1 小时后再试', 'err'); redirect('index.php?r=member');
-            }
-            $code = strtoupper(trim($_POST['code'] ?? ''));
-            $card = q1("SELECT * FROM cards WHERE code=?", [$code]);
-            if (!$card || (int)$card['status'] !== 0) {
-                rate_limited('redeem:' . $me['id'] . ':' . client_ip(), 10, 3600);
-                flash(!$card ? '卡密不存在，检查一下有没有输错' : ((int)$card['status'] === 1 ? '这张卡密已经用过了' : '这张卡密已作废'), 'err');
-                redirect('index.php?r=member');
-            }
-            // 原子兑换：BEGIN IMMEDIATE 串行化 + 条件更新查 rowCount，同一张卡并发/重复提交只能成功一次
-            $pdo = db();
-            $pdo->exec('BEGIN IMMEDIATE');
-            try {
-                $st = $pdo->prepare("UPDATE cards SET status=1, used_by=?, used_at=? WHERE id=? AND status=0");
-                $st->execute([$me['id'], now(), $card['id']]);
-                if ($st->rowCount() !== 1) { $pdo->exec('ROLLBACK'); flash('这张卡密已经用过了', 'err'); redirect('index.php?r=member'); }
-                $fresh = q1("SELECT expire_at FROM members WHERE id=?", [$me['id']]);
-                $base = ($fresh['expire_at'] && strtotime($fresh['expire_at']) > time()) ? strtotime($fresh['expire_at']) : time();
-                $expire = date('Y-m-d H:i:s', $base + (int)$card['days'] * 86400);
-                ex("UPDATE members SET expire_at=? WHERE id=?", [$expire, $me['id']]);
-                $pdo->exec('COMMIT');
-            } catch (Throwable $e) {
-                try { $pdo->exec('ROLLBACK'); } catch (Throwable $ignored) {}
-                flash('兑换失败，请重试', 'err'); redirect('index.php?r=member');
-            }
-            flash('兑换成功，增加 ' . (int)$card['days'] . ' 天，到期时间 ' . $expire);
-            redirect('index.php?r=member');
-        }
-        if ($a === 'reset_my_token') {
-            ex("UPDATE members SET token=? WHERE id=?", [new_token(), $me['id']]);
-            flash('订阅地址已重置，旧地址立即失效，请重新复制新地址到播放器');
-            redirect('index.php?r=member');
-        }
-        if ($a === 'member_password') {
-            if (!password_verify($_POST['old'] ?? '', $me['pass_hash'])) { flash('原密码不对', 'err'); redirect('index.php?r=member'); }
-            if (strlen($_POST['new'] ?? '') < 6) { flash('新密码至少 6 位', 'err'); redirect('index.php?r=member'); }
-            ex("UPDATE members SET pass_hash=? WHERE id=?", [password_hash($_POST['new'], PASSWORD_DEFAULT), $me['id']]);
-            flash('密码已修改'); redirect('index.php?r=member');
-        }
+    if ($me && in_array($a, ['redeem', 'member_password'], true)) {
+        flash('该功能已停用。续费请购买新卡密重新注册，或联系管理员加天数', 'err');
+        redirect('index.php?r=member');
+    }
+    if ($me && $a === 'reset_my_token') {
+        ex("UPDATE members SET token=?, token_rotated_at=? WHERE id=?", [new_token(), now(), $me['id']]);
+        flash('订阅地址已重置，旧地址立即失效，请重新复制新地址到播放器');
+        redirect('index.php?r=member');
     }
 
     // 管理员动作
@@ -189,7 +186,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 set_setting('global_ua', clean_field($_POST['global_ua'] ?? '', 300));
                 set_setting('source_protect', isset($_POST['source_protect']) ? '1' : '0');
                 set_setting('allow_lan_source', isset($_POST['allow_lan_source']) ? '1' : '0');
-                set_setting('max_ips_24h', (string)max(0, min(100, (int)($_POST['max_ips_24h'] ?? 0))));
+                set_setting('max_ips_24h', (string)max(0, min(100, (int)($_POST['max_ips_24h'] ?? 3))));
+                set_setting('sub_pull_limit_1h', (string)max(0, min(10000, (int)($_POST['sub_pull_limit_1h'] ?? 30))));
+                set_setting('token_rotate_days', (string)max(0, min(365, (int)($_POST['token_rotate_days'] ?? 0))));
+                set_setting('fingerprint', isset($_POST['fingerprint']) ? '1' : '0');
                 $palette = trim($_POST['theme_palette'] ?? 'turquoise');
                 if (isset(theme_palettes()[$palette])) set_setting('theme_palette', $palette);
                 flash('设置已保存'); break;
@@ -198,6 +198,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (strlen($_POST['new'] ?? '') < 6) { flash('新密码至少 6 位', 'err'); break; }
                 ex("UPDATE admins SET pass_hash=? WHERE id=?", [password_hash($_POST['new'], PASSWORD_DEFAULT), $adm['id']]);
                 flash('管理员密码已修改'); break;
+            case 'member_create':
+                $u = trim($_POST['username'] ?? ''); $p = $_POST['password'] ?? '';
+                $days = max(0, min(3650, (int)($_POST['days'] ?? 30)));
+                if (!preg_match('/^[A-Za-z0-9_\x{4e00}-\x{9fa5}]{2,20}$/u', $u) || strlen($p) < 6) { flash('用户名 2-20 位，密码至少 6 位', 'err'); break; }
+                if (q1("SELECT id FROM members WHERE username=?", [$u])) { flash('这个用户名已被注册', 'err'); break; }
+                ex("INSERT INTO members(username,pass_hash,token,expire_at,token_rotated_at,created_at) VALUES(?,?,?,?,?,?)",
+                   [$u, password_hash($p, PASSWORD_DEFAULT), new_token(), date('Y-m-d H:i:s', time() + $days * 86400), now(), now()]);
+                flash("会员 $u 已创建，开通 $days 天"); $back = 'index.php?r=admin&page=members'; break;
+            case 'fingerprint_query':
+                $_SESSION['fp_result'] = fingerprint_lookup((string)($_POST['text'] ?? ''));
+                $back = 'index.php?r=admin&page=fingerprint'; break;
             case 'member_toggle':
                 $id = (int)$_POST['id']; $m = q1("SELECT status FROM members WHERE id=?", [$id]);
                 if ($m) ex("UPDATE members SET status=? WHERE id=?", [(int)$m['status'] ? 0 : 1, $id]);
@@ -211,7 +222,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 break;
             case 'member_reset_token':
-                ex("UPDATE members SET token=? WHERE id=?", [new_token(), (int)$_POST['id']]);
+                ex("UPDATE members SET token=?, token_rotated_at=? WHERE id=?", [new_token(), now(), (int)$_POST['id']]);
                 flash('该会员订阅地址已重置，旧地址失效'); break;
             case 'member_delete':
                 ex("DELETE FROM members WHERE id=?", [(int)$_POST['id']]); flash('会员已删除'); break;
@@ -328,6 +339,54 @@ if ($r === 'export_cards' && admin()) {
     exit;
 }
 
+
+// 泄露溯源：粘贴泄露的订阅文本（或 #FP 标识行），定位是哪个会员泄露的
+function fingerprint_lookup(string $text): array {
+    $result = ['code_member' => null, 'ranking' => [], 'names' => 0];
+    if (preg_match('/#FP:M(\d+)-([0-9A-F]{4})/i', $text, $m)) {
+        $id = (int)$m[1];
+        if (hash_equals(fingerprint_code($id), 'M' . $id . '-' . strtoupper($m[2]))) {
+            $result['code_member'] = q1("SELECT id,username FROM members WHERE id=?", [$id]);
+        }
+    }
+    // 解析泄露订阅里的频道名顺序
+    $names = [];
+    foreach (preg_split('/\r\n|\r|\n/', $text) as $line) {
+        $line = trim($line);
+        if ($line === '' || str_starts_with($line, '#UA=') || str_starts_with($line, '#FP:')) continue;
+        if (stripos($line, '#EXTINF') === 0) {
+            if (preg_match('/,(.*)$/', $line, $mm)) $names[] = trim($mm[1]);
+            continue;
+        }
+        if ($line[0] === '#') continue;
+        if (preg_match('/^(.+?),\s*#genre#\s*$/i', $line)) continue;
+        if (preg_match('/^(.+?),\s*(?:https?|rtmp|rtsp|udp):\/\//i', $line, $mm)) $names[] = trim($mm[1]);
+    }
+    $result['names'] = count($names);
+    if (count($names) >= 2) {
+        // 每个会员的预期顺序（启用分类+频道，指纹微调后）
+        $cats = q("SELECT * FROM categories WHERE enabled=1 ORDER BY sort ASC,id ASC");
+        $groups = [];
+        foreach ($cats as $c) {
+            $chs = q("SELECT * FROM channels WHERE cat_id=? AND enabled=1 ORDER BY sort ASC,id ASC", [$c['id']]);
+            if ($chs) $groups[] = $chs;
+        }
+        $chs = q("SELECT * FROM channels WHERE cat_id=0 AND enabled=1 ORDER BY sort ASC,id ASC");
+        if ($chs) $groups[] = $chs;
+        foreach (q("SELECT id,username FROM members") as $mem) {
+            $expected = [];
+            foreach ($groups as $g) foreach (fingerprint_order($g, (int)$mem['id']) as $ch) $expected[] = $ch['name'];
+            $match = 0; $n = min(count($names), count($expected));
+            for ($i = 0; $i < $n; $i++) if ($names[$i] === $expected[$i]) $match++;
+            $result['ranking'][] = ['id' => (int)$mem['id'], 'username' => $mem['username'],
+                'match' => $match, 'total' => $n, 'pct' => $n ? round($match / $n * 100) : 0];
+        }
+        usort($result['ranking'], fn($a, $b) => $b['pct'] <=> $a['pct']);
+        $result['ranking'] = array_slice($result['ranking'], 0, 5);
+    }
+    return $result;
+}
+
 function layout_head(string $title): void {
     global $siteName;
     $v = @filemtime(__DIR__ . '/assets/style.css') ?: APP_VERSION;
@@ -378,10 +437,11 @@ if ($r === 'login' || $r === 'register' || $r === '') {
     echo '<button class="btn btn-primary morph" type="submit">登录</button></form></div>';
     // 会员注册
     echo '<div class="auth-panel' . ($authTab === 'register' ? ' on' : '') . '" data-auth-panel="register"' . ($authTab === 'register' ? '' : ' hidden') . '>';
-    echo '<p class="muted auth-hint">注册会员账号，之后用卡密兑换开通</p><form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="member_register">';
+    echo '<p class="muted auth-hint">注册需要卡密，没有卡密先购买再注册</p><form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="member_register">';
     echo '<label>用户名<input name="username" required autocomplete="username" placeholder="2-20 位字母/数字/中文"></label>';
     echo '<label>密码（至少 6 位）<input type="password" name="password" required autocomplete="new-password" placeholder="设置密码"></label>';
-    echo '<button class="btn btn-primary morph" type="submit">注册</button></form></div>';
+    echo '<label>卡密<input name="code" required autocomplete="off" placeholder="XXXX-XXXX-XXXX-XXXX"></label>';
+    echo '<button class="btn btn-primary morph" type="submit">注册并开通</button></form></div>';
     // 管理员登录
     echo '<div class="auth-panel' . ($authTab === 'admin' ? ' on' : '') . '" data-auth-panel="admin"' . ($authTab === 'admin' ? '' : ' hidden') . '>';
     echo '<p class="muted auth-hint">管理员登录</p><form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="admin_login">';
@@ -404,7 +464,7 @@ if ($r === 'member') {
     echo '<section class="card rise"><h2>会员状态</h2>';
     if ((int)$me['status'] !== 1) echo '<p class="status-bad">账号已被禁用，订阅暂停</p>';
     elseif ($valid) echo '<p class="status-ok">有效 · 到期 ' . h($me['expire_at']) . ' · 剩余 ' . days_left($me) . ' 天</p>';
-    else echo '<p class="status-bad">未开通或已到期' . ($me['expire_at'] ? '（' . h($me['expire_at']) . '）' : '') . '，兑换卡密后开通</p>';
+    else echo '<p class="status-bad">已到期' . ($me['expire_at'] ? '（' . h($me['expire_at']) . '）' : '') . '。续费请购买新卡密重新注册，或联系管理员加天数。</p>';
     echo '<p class="muted">订阅拉取 ' . (int)$me['sub_count'] . ' 次' . ($me['last_sub_at'] ? ' · 最后拉取 ' . h($me['last_sub_at']) . '（' . h($me['last_sub_ip']) . '）' : '') . '</p></section>';
     echo '<section class="card rise"><h2>我的订阅地址</h2><p class="muted">把地址填到播放器的订阅/直播源里。地址带你的专属 token，不要发给别人。</p>';
     foreach (['m3u', 'txt'] as $t) {
@@ -412,13 +472,7 @@ if ($r === 'member') {
         echo '<label class="sub-label">' . strtoupper($t) . ' 订阅</label><div class="copy-row"><input readonly value="' . h($u) . '" id="sub-' . $t . '"><button class="btn copy-btn" data-copy="sub-' . $t . '" type="button">复制</button></div>';
     }
     echo '<form method="post" class="inline-form" data-confirm="重置后旧订阅地址立即失效，播放器里要换新地址。确定重置？">' . csrf_field() . '<input type="hidden" name="a" value="reset_my_token"><button class="btn btn-danger" type="submit">重置订阅地址</button></form></section>';
-    echo '<section class="card rise"><h2>卡密兑换</h2><form method="post" class="copy-row">' . csrf_field() . '<input type="hidden" name="a" value="redeem">';
-    echo '<input name="code" placeholder="XXXX-XXXX-XXXX-XXXX" required autocomplete="off"><button class="btn btn-primary morph" type="submit">兑换</button></form>';
-    echo '<p class="muted">兑换后从当前到期时间顺延，已过期从今天算。</p></section>';
-    echo '<section class="card rise"><h2>修改密码</h2><form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="member_password">';
-    echo '<label>原密码<input type="password" name="old" required autocomplete="current-password"></label>';
-    echo '<label>新密码<input type="password" name="new" required autocomplete="new-password"></label>';
-    echo '<button class="btn morph" type="submit">修改密码</button></form></section>';
+    echo '<p class="muted">续费：购买新卡密重新注册一个账号，或联系管理员给当前账号加天数。</p>';
     echo '<p class="foot">v' . APP_VERSION . ' · 开发者 ' . APP_AUTHOR . '</p></div>';
     layout_foot(); exit;
 }
@@ -429,10 +483,10 @@ if ($r === 'admin') {
     $menu = [
         '概览' => [['dashboard', '总览']],
         '频道' => [['categories', '分类管理'], ['channels', '频道列表'], ['import', '批量导入']],
-        '会员' => [['members', '会员管理'], ['cards', '卡密管理']],
+        '会员' => [['members', '会员管理'], ['cards', '卡密管理'], ['fingerprint', '泄露溯源']],
         '系统' => [['settings', '设置'], ['backup', '数据备份'], ['upgrade', '在线升级'], ['password', '修改密码']],
     ];
-    $titles = ['dashboard' => '总览', 'categories' => '分类管理', 'channels' => '频道列表', 'import' => '批量导入', 'members' => '会员管理', 'cards' => '卡密管理', 'settings' => '设置', 'backup' => '数据备份', 'upgrade' => '在线升级', 'password' => '修改密码'];
+    $titles = ['dashboard' => '总览', 'categories' => '分类管理', 'channels' => '频道列表', 'import' => '批量导入', 'members' => '会员管理', 'cards' => '卡密管理', 'fingerprint' => '泄露溯源', 'settings' => '设置', 'backup' => '数据备份', 'upgrade' => '在线升级', 'password' => '修改密码'];
     if (!isset($titles[$page])) $page = 'dashboard';
     $updateInfo = up_check_update(); // 每次打开后台自动检测新版
     layout_head($titles[$page]);

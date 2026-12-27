@@ -1,8 +1,8 @@
 <?php
-// IPTV 管理系统 v1.2.0 核心：数据库、会话、工具函数
+// IPTV 管理系统 v1.3.0 核心：数据库、会话、工具函数
 declare(strict_types=1);
 date_default_timezone_set('Asia/Shanghai');
-define('APP_VERSION', '1.2.0');
+define('APP_VERSION', '1.3.0');
 define('APP_AUTHOR', '风语轮迹');
 define('APP_NAME', 'IPTV 管理系统');
 
@@ -61,6 +61,16 @@ function db(): PDO {
     if (!in_array('play_count', $cols, true)) $pdo->exec("ALTER TABLE members ADD COLUMN play_count INTEGER NOT NULL DEFAULT 0");
     if (!in_array('last_play_at', $cols, true)) $pdo->exec("ALTER TABLE members ADD COLUMN last_play_at TEXT");
     if (!in_array('last_play_ip', $cols, true)) $pdo->exec("ALTER TABLE members ADD COLUMN last_play_ip TEXT");
+    if (!in_array('token_rotated_at', $cols, true)) $pdo->exec("ALTER TABLE members ADD COLUMN token_rotated_at TEXT");
+    // v1.3.0 一次性迁移：代理默认关（不吃带宽）、IP 上限默认 3。老版本存过旧默认的切到新默认，
+    // 管理员之后在设置里改的以改的为准（标志位保证只迁一次）。
+    $flag = $pdo->query("SELECT v FROM settings WHERE k='v130_defaults'")->fetch();
+    if (!$flag) {
+        $pdo->exec("INSERT INTO settings(k,v) VALUES('source_protect','0') ON CONFLICT(k) DO UPDATE SET v='0'");
+        $cur = $pdo->query("SELECT v FROM settings WHERE k='max_ips_24h'")->fetch();
+        if (!$cur || (int)$cur['v'] <= 0) $pdo->exec("INSERT INTO settings(k,v) VALUES('max_ips_24h','3') ON CONFLICT(k) DO UPDATE SET v='3'");
+        $pdo->exec("INSERT INTO settings(k,v) VALUES('v130_defaults','1') ON CONFLICT(k) DO UPDATE SET v='1'");
+    }
     return $pdo;
 }
 function q(string $sql, array $p = []): array { $s = db()->prepare($sql); $s->execute($p); return $s->fetchAll(); }
@@ -170,7 +180,7 @@ function member_ip_count_24h(int $memberId): int {
     return (int)($r['c'] ?? 0);
 }
 function member_ip_over_limit(array $m): bool {
-    $limit = (int)setting('max_ips_24h', '0');
+    $limit = (int)setting('max_ips_24h', '3');
     if ($limit <= 0) return false;
     $ips = member_ip_count_24h((int)$m['id']);
     if ($ips < $limit) return false;
@@ -237,19 +247,55 @@ function gen_card_code(): string {
     return implode('-', $parts);
 }
 
+
+// ---- 不吃带宽的防盗：泄露指纹 ----
+// 每个会员的订阅在每个分类内做确定性微调：相邻频道按会员种子决定是否交换。
+// 顺序看着还是原来的顺序，但每个会员的排列组合不同；订阅被转发泄露时，
+// 管理员在后台「泄露溯源」粘贴泄露的订阅，就能比对出是哪个会员的。
+function fingerprint_enabled(): bool { return setting('fingerprint', '1') === '1'; }
+function fingerprint_code(int $memberId): string {
+    $chk = strtoupper(substr(hash_hmac('sha256', 'fp:' . $memberId, server_secret()), 0, 4));
+    return 'M' . $memberId . '-' . $chk;
+}
+function fingerprint_order(array $chs, int $memberId): array {
+    $chs = array_values($chs);
+    for ($i = 0; $i + 1 < count($chs); $i += 2) {
+        $h = hash_hmac('sha256', 'fp:' . $memberId . ':' . $chs[$i]['id'] . ':' . $chs[$i + 1]['id'], server_secret());
+        if (hexdec(substr($h, 0, 2)) % 2 === 0) { $t = $chs[$i]; $chs[$i] = $chs[$i + 1]; $chs[$i + 1] = $t; }
+    }
+    return $chs;
+}
+// token 自动轮换（默认关）：开启后每 N 天订阅地址自动换新，旧地址失效，
+// 防地址被长期转发；代价是会员要到会员中心复制新地址填回播放器。
+function token_rotate_due(array $m): bool {
+    $days = (int)setting('token_rotate_days', '0');
+    if ($days <= 0) return false;
+    $at = $m['token_rotated_at'] ?? null;
+    if (!$at) { ex("UPDATE members SET token_rotated_at=? WHERE id=?", [now(), $m['id']]); return false; }
+    return strtotime($at) + $days * 86400 <= time();
+}
+function member_pull_count_1h(int $memberId): int {
+    $r = q1("SELECT COUNT(*) c FROM sub_logs WHERE member_id=? AND created_at>?", [$memberId, date('Y-m-d H:i:s', time() - 3600)]);
+    return (int)($r['c'] ?? 0);
+}
+function member_pull_count_24h(int $memberId): int {
+    $r = q1("SELECT COUNT(*) c FROM sub_logs WHERE member_id=? AND created_at>?", [$memberId, date('Y-m-d H:i:s', time() - 86400)]);
+    return (int)($r['c'] ?? 0);
+}
+
 // 订阅/导出内容生成。$onlyEnabled=true 时只输出启用分类+启用频道。
 // $protectToken 非空时（会员订阅且开启源地址保护）：每条频道地址换成本站带 token 的
 // play.php 代理地址，真实源地址不出现在订阅里；为空时输出真实地址（管理员导出/关闭保护）。
-function build_playlist(string $type, bool $onlyEnabled = true, string $protectToken = '', string $baseUrl = ''): string {
+function build_playlist(string $type, bool $onlyEnabled = true, string $protectToken = '', string $baseUrl = '', ?array $fpMember = null): string {
     $globalUa = trim(setting('global_ua'));
     $cats = q("SELECT * FROM categories" . ($onlyEnabled ? " WHERE enabled=1" : "") . " ORDER BY sort ASC, id ASC");
     $groups = [];
     foreach ($cats as $c) {
         $chs = q("SELECT * FROM channels WHERE cat_id=?" . ($onlyEnabled ? " AND enabled=1" : "") . " ORDER BY sort ASC, id ASC", [$c['id']]);
-        if ($chs) $groups[] = [$c['name'], $chs];
+        if ($chs) $groups[] = [$c['name'], ($fpMember && fingerprint_enabled()) ? fingerprint_order($chs, (int)$fpMember['id']) : $chs];
     }
     $chs = q("SELECT * FROM channels WHERE cat_id=0" . ($onlyEnabled ? " AND enabled=1" : "") . " ORDER BY sort ASC, id ASC");
-    if ($chs) $groups[] = ['未分类', $chs];
+    if ($chs) $groups[] = ['未分类', ($fpMember && fingerprint_enabled()) ? fingerprint_order($chs, (int)$fpMember['id']) : $chs];
     $chanUrl = function (array $ch) use ($protectToken, $baseUrl): string {
         if ($protectToken !== '' && preg_match('#^https?://#i', $ch['url'])) {
             return $baseUrl . 'play.php?token=' . $protectToken . '&ch=' . (int)$ch['id'];
@@ -259,6 +305,7 @@ function build_playlist(string $type, bool $onlyEnabled = true, string $protectT
     $out = [];
     if ($type === 'm3u') {
         $out[] = '#EXTM3U';
+        if ($fpMember && fingerprint_enabled()) $out[] = '#FP:' . fingerprint_code((int)$fpMember['id']); // 泄露溯源标识，播放器忽略注释行
         foreach ($groups as [$catName, $chs]) {
             foreach ($chs as $ch) {
                 $logo = $ch['logo'] !== '' ? ' tvg-logo="' . str_replace('"', '', $ch['logo']) . '"' : '';
