@@ -70,13 +70,15 @@ function up_manifest_urls(): array
     if ($env !== null) return [$env];
     return [
         'https://gh-proxy.com/https://raw.githubusercontent.com/ldpc520/iptv-system/main/version.json',
+        'https://ghproxy.net/https://raw.githubusercontent.com/ldpc520/iptv-system/main/version.json',
+        'https://mirror.ghproxy.com/https://raw.githubusercontent.com/ldpc520/iptv-system/main/version.json',
         'https://ghfast.top/https://raw.githubusercontent.com/ldpc520/iptv-system/main/version.json',
         'https://cdn.jsdelivr.net/gh/ldpc520/iptv-system@main/version.json',
         'https://raw.githubusercontent.com/ldpc520/iptv-system/main/version.json',
     ];
 }
 
-// 逐个拉取清单（每源超时 4 秒，加时间戳防缓存），json 含 version 才算成功。
+// 逐个拉取清单（每源超时 8 秒，加时间戳防缓存），json 含 version 才算成功。
 // 加速源偶尔缓存旧清单：拿到比当前新的版本直接用；只拿到旧版本时继续查下一个源，
 // 避免旧缓存把新版挡住误报「已是最新」。全部查完取版本最高的那个。
 function up_fetch_manifest(?array $urls = null): ?array
@@ -84,7 +86,7 @@ function up_fetch_manifest(?array $urls = null): ?array
     $best = null;
     foreach ($urls ?? up_manifest_urls() as $u) {
         $sep = strpos($u, '?') === false ? '?' : '&';
-        $json = up_http_get($u . $sep . 't=' . time(), 4, 256 * 1024);
+        $json = up_http_get($u . $sep . 't=' . time(), 8, 256 * 1024);
         if ($json === null) continue;
         $m = json_decode($json, true);
         if (!is_array($m) || empty($m['version']) || !is_scalar($m['version'])) continue;
@@ -114,6 +116,9 @@ function up_check_update(): ?array
 function up_remote_upgrade(): array
 {
     if (!class_exists('ZipArchive')) return [false, '升级失败：服务器 PHP 未开启 zip 扩展'];
+    // 宝塔 PHP 默认 max_execution_time 常是 30 秒，多源下载慢时会被中途杀掉、
+    // 表现为「检测到新版却升不上去」。升级请求放宽到 300 秒（nginx fastcgi 超时另算）。
+    @set_time_limit(300);
     up_log('开始远程升级（当前 v' . up_current_version() . '）');
 
     $m = up_fetch_manifest();
@@ -145,6 +150,8 @@ function up_remote_upgrade(): array
         $sources = array_values(array_unique(array_filter([
             $manifestUrl,
             'https://gh-proxy.com/https://github.com/ldpc520/iptv-system/archive/refs/heads/main.zip',
+            'https://ghproxy.net/https://github.com/ldpc520/iptv-system/archive/refs/heads/main.zip',
+            'https://mirror.ghproxy.com/https://github.com/ldpc520/iptv-system/archive/refs/heads/main.zip',
             'https://ghfast.top/https://github.com/ldpc520/iptv-system/archive/refs/heads/main.zip',
             'https://github.com/ldpc520/iptv-system/archive/refs/heads/main.zip',
         ])));
@@ -160,11 +167,15 @@ function up_remote_upgrade(): array
 
     $zipData = null;
     $usedSource = '';
+    $lastErr = '';
     foreach ($sources as $src) {
-        up_log('尝试下载：' . $src);
-        $data = up_http_get($src, 60, 64 * 1024 * 1024);
+        // 每源重试一次：加速镜像偶发连接超时/502，重试常能过
+        for ($try = 0; $try < 2 && $zipData === null; $try++) {
+        up_log('尝试下载：' . $src . ($try ? '（重试）' : ''));
+        $data = up_http_get($src, 120, 64 * 1024 * 1024);
         if ($data === null || strlen($data) <= 1000 || substr($data, 0, 2) !== 'PK') {
-            up_log('该源无效（下载失败或不是 zip 包），换下一个源');
+            $lastErr = $GLOBALS['__up_http_error'] ?? '无响应或不是 zip 包';
+            up_log('该源无效（' . $lastErr . '），' . ($try === 0 ? '重试一次' : '换下一个源'));
             continue;
         }
         if ($wantSha !== '' && $src === $manifestUrl
@@ -174,11 +185,12 @@ function up_remote_upgrade(): array
         }
         $zipData = $data;
         $usedSource = $src;
-        break;
+        }
     }
     if ($zipData === null) {
-        up_log('失败：所有下载源都拿不到有效的升级包');
-        return [false, '远程升级失败：新版压缩包下载失败（所有源都试过了），请稍后再试，或改用上传升级包'];
+        up_log('失败：所有下载源都拿不到有效的升级包，最后错误：' . $lastErr);
+        return [false, '远程升级失败：新版压缩包下载失败（所有源都试过了，最后错误：' . $lastErr
+            . '）。多半是服务器连不上加速镜像/GitHub，可稍后再试，或改用上传升级包手动覆盖（别覆盖 data/）'];
     }
     up_log('下载成功（' . $usedSource . '，' . strlen($zipData) . ' 字节）');
 
@@ -505,7 +517,7 @@ function up_http_get(string $url, int $timeout, int $maxBytes): ?string
             CURLOPT_FOLLOWLOCATION => true,
             CURLOPT_MAXREDIRS      => 5,
             CURLOPT_TIMEOUT        => $timeout,
-            CURLOPT_CONNECTTIMEOUT => min(5, $timeout),
+            CURLOPT_CONNECTTIMEOUT => min(15, $timeout), // 国内云服务器连镜像建连慢，5 秒太紧
             CURLOPT_USERAGENT      => $ua,
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
@@ -517,8 +529,12 @@ function up_http_get(string $url, int $timeout, int $maxBytes): ?string
         ]);
         $ok = curl_exec($ch);
         $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        $errno = curl_errno($ch); $err = curl_error($ch);
         curl_close($ch);
-        if ($ok === false || $code >= 400 || $body === '') return null;
+        if ($ok === false || $code >= 400 || $body === '') {
+            $GLOBALS['__up_http_error'] = $errno ? "curl $errno $err" : "HTTP $code";
+            return null;
+        }
         return $body;
     }
     $ctx = stream_context_create([

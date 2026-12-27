@@ -229,7 +229,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $name = clean_field($_POST['name'] ?? '', 100); $url = clean_field($_POST['url'] ?? '', 2000);
                 if ($name === '' || $url === '') { flash('频道名和播放地址必填', 'err'); break; }
                 if (!valid_stream_url($url)) { flash('播放地址格式不对，要以 http://、https://、rtmp:// 等开头', 'err'); break; }
-                $pm = in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'direct'], true) ? $_POST['protect_mode'] : 'follow';
+                $pm = in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? $_POST['protect_mode'] : 'follow';
                 $vals = [(int)($_POST['cat_id'] ?? 0), $name, $url, clean_field($_POST['logo'] ?? '', 1000), clean_field($_POST['ua'] ?? '', 300), clean_field($_POST['referer'] ?? '', 1000), (int)($_POST['sort'] ?? 0), isset($_POST['enabled']) ? 1 : 0, $pm];
                 if ($id) ex("UPDATE channels SET cat_id=?,name=?,url=?,logo=?,ua=?,referer=?,sort=?,enabled=?,protect_mode=? WHERE id=?", [...$vals, $id]);
                 else ex("INSERT INTO channels(cat_id,name,url,logo,ua,referer,sort,enabled,protect_mode) VALUES(?,?,?,?,?,?,?,?,?)", $vals);

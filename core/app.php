@@ -1,8 +1,8 @@
 <?php
-// IPTV 管理系统 v1.3.2 核心：数据库、会话、工具函数
+// IPTV 管理系统 v1.3.3 核心：数据库、会话、工具函数
 declare(strict_types=1);
 date_default_timezone_set('Asia/Shanghai');
-define('APP_VERSION', '1.3.2');
+define('APP_VERSION', '1.3.3');
 define('APP_AUTHOR', '风语轮迹');
 define('APP_NAME', 'IPTV 管理系统');
 
@@ -363,7 +363,7 @@ function channel_is_stream_url(string $url): bool {
 }
 function channel_use_proxy(array $ch): bool {
     $mode = $ch['protect_mode'] ?? 'follow';
-    if ($mode === 'proxy') return true;
+    if ($mode === 'proxy' || $mode === 'redirect') return true; // 跳转模式订阅里也是签名地址
     if ($mode === 'direct') return false;
     return setting('source_protect', '0') === '1';
 }

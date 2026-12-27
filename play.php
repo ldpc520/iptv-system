@@ -59,6 +59,11 @@ if (member_ip_over_limit($m)) play_fail(403, '该订阅使用的 IP 数已达上
 if ($channelId > 0) {
     ex("UPDATE members SET play_count=play_count+1, last_play_at=?, last_play_ip=? WHERE id=?", [now(), client_ip(), $m['id']]);
     ex("INSERT INTO play_logs(member_id,channel_id,ip,created_at) VALUES(?,?,?,?)", [$m['id'], $channelId, client_ip(), now()]);
+    // 强制跳转：不抓列表，校验签名/会员后直接 302 真实源，播放器直连（单播源用这个）
+    if (($ch['protect_mode'] ?? '') === 'redirect' && preg_match('#^https?://#i', $url)) {
+        header('Location: ' . $url, true, 302);
+        exit;
+    }
 }
 if (!preg_match('#^https?://#i', $url)) play_fail(400, '该频道不是 HTTP 源，无法代理播放');
 if (!proxy_url_allowed($url)) play_fail(403, '源地址被安全策略拦截（内网地址需管理员在设置里放行）');
@@ -82,8 +87,15 @@ if ($errno === -1) {
     exit;
 }
 if ($errno !== 0 || $status >= 400) {
-    // 会员只看简短提示，不泄露源地址；详细原因记日志（脱敏）和后台频道测试里看
     [$cat, $adminMsg, $memberMsg] = proxy_error_info($errno, $status);
-    proxy_log('play_fail', $channelId, (int)$m['id'], $url, $errno, $status, $ms, $cat);
+    proxy_log('play_fail', $channelId, (int)$m['id'], $url, $errno, $status, $ms, $cat . ($light ? ' fallback302' : ''));
+    if ($light && !headers_sent()) {
+        // 轻量模式抓列表失败自动降级 302：服务器连不上源（如阿里云连联通单播）时，
+        // 让播放器直连真实源，不要直接 502。跳转后真实地址会出现在播放器请求里，
+        // 但订阅文件不暴露、签名过期失效。
+        header('Location: ' . $url, true, 302);
+        exit;
+    }
+    // 全代理失败：会员只看简短提示，不泄露源地址；详细原因记日志（脱敏）
     if (!headers_sent()) play_fail(502, $memberMsg . '，请稍后重试');
 }
