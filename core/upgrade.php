@@ -76,17 +76,23 @@ function up_manifest_urls(): array
     ];
 }
 
-// 逐个拉取清单（每源超时 4 秒，加时间戳防缓存），json 含 version 才算成功
+// 逐个拉取清单（每源超时 4 秒，加时间戳防缓存），json 含 version 才算成功。
+// 加速源偶尔缓存旧清单：拿到比当前新的版本直接用；只拿到旧版本时继续查下一个源，
+// 避免旧缓存把新版挡住误报「已是最新」。全部查完取版本最高的那个。
 function up_fetch_manifest(?array $urls = null): ?array
 {
+    $best = null;
     foreach ($urls ?? up_manifest_urls() as $u) {
         $sep = strpos($u, '?') === false ? '?' : '&';
         $json = up_http_get($u . $sep . 't=' . time(), 4, 256 * 1024);
         if ($json === null) continue;
         $m = json_decode($json, true);
-        if (is_array($m) && !empty($m['version']) && is_scalar($m['version'])) return $m;
+        if (!is_array($m) || empty($m['version']) || !is_scalar($m['version'])) continue;
+        $v = up_norm_version((string)$m['version']);
+        if (version_compare($v, up_current_version(), '>')) return $m;
+        if ($best === null || version_compare($v, up_norm_version((string)$best['version']), '>')) $best = $m;
     }
-    return null;
+    return $best;
 }
 
 // 有新版返回 ['version','notes','url']，否则 null（拉不到清单也返回 null，不打扰后台）
