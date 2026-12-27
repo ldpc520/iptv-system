@@ -38,7 +38,7 @@ if (member_ip_over_limit($m)) {
 }
 ex("UPDATE members SET sub_count=sub_count+1, last_sub_at=?, last_sub_ip=? WHERE id=?", [now(), client_ip(), $m['id']]);
 ex("INSERT INTO sub_logs(member_id,type,ip,created_at) VALUES(?,?,?,?)", [$m['id'], $type, client_ip(), now()]);
-$protect = setting('source_protect', '0') === '1';
+// 每条频道按三态（跟随全局/强制代理/强制直连）决定走代理还是直连，见 build_playlist
 $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
 $base = $scheme . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/'), '/') . '/';
-echo build_playlist($type, true, $protect ? $token : '', $base, $m);
+echo build_playlist($type, true, (string)$m['id'], $base, $m); // 代理地址用签名，不带 token

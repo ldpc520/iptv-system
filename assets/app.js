@@ -191,3 +191,43 @@
     });
   });
 })();
+
+// v1.3.2：频道测试按钮（服务器测直连源 + 代理链路，结果显示在列表上方）
+(function () {
+  var box = document.getElementById('chTestResult');
+  if (!box) return;
+  function line(label, r) {
+    if (!r) return '';
+    if (r.ok) {
+      return label + '：✓ 连通 HTTP ' + r.status + '，' + r.ms + 'ms'
+        + (r.redirects ? '，重定向 ' + r.redirects + ' 次' : '')
+        + (r.is_playlist ? '，播放列表（' + r.segments + ' 条分片/子列表' + (r.rewritten ? '，重写签名地址 ' + r.rewritten + ' 条' : '') + '）' : '，直播流（' + (r.content_type || '未知类型') + '）')
+        + (r.tls_fallback ? '，证书降级后连通' : '') + (r.retried ? '，重试后连通' : '');
+    }
+    return label + '：✗ ' + r.error_msg + '（' + r.ms + 'ms）';
+  }
+  document.querySelectorAll('[data-ch-test]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var old = b.textContent;
+      b.disabled = true; b.textContent = '测试中…';
+      box.classList.remove('hidden');
+      box.textContent = '正在从服务器测试「' + b.dataset.chName + '」，慢源可能要等几十秒…';
+      var csrf = document.querySelector('#chActionForm input[name="_csrf"]');
+      var fd = new FormData();
+      fd.append('a', 'ch_test'); fd.append('id', b.dataset.chTest);
+      if (csrf) fd.append('_csrf', csrf.value);
+      fetch('index.php?r=admin&page=channels', { method: 'POST', body: fd, credentials: 'same-origin' })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (!d.ok) { box.textContent = '测试失败：' + (d.msg || '未知错误'); return; }
+          var modeText = { follow: '跟随全局', proxy: '强制代理', direct: '强制直连' }[d.mode] || d.mode;
+          box.textContent = '频道「' + d.name + '」保护模式：' + modeText + '（当前订阅' + (d.use_proxy ? '走代理' : '直连') + '）\n'
+            + line('直连源（服务器视角）', d.direct) + '\n'
+            + line('代理链路（抓取+重写）', d.proxy)
+            + (d.advice ? '\n建议：' + d.advice : '');
+        })
+        .catch(function () { box.textContent = '测试请求失败，请刷新页面重试'; })
+        .finally(function () { b.disabled = false; b.textContent = old; });
+    });
+  });
+})();

@@ -1,8 +1,8 @@
 <?php
-// IPTV 管理系统 v1.3.1 核心：数据库、会话、工具函数
+// IPTV 管理系统 v1.3.2 核心：数据库、会话、工具函数
 declare(strict_types=1);
 date_default_timezone_set('Asia/Shanghai');
-define('APP_VERSION', '1.3.1');
+define('APP_VERSION', '1.3.2');
 define('APP_AUTHOR', '风语轮迹');
 define('APP_NAME', 'IPTV 管理系统');
 
@@ -57,6 +57,10 @@ function db(): PDO {
     // 增量迁移（旧库补列）
     $cols = array_column($pdo->query("PRAGMA table_info(channels)")->fetchAll(), 'name');
     if (!in_array('referer', $cols, true)) $pdo->exec("ALTER TABLE channels ADD COLUMN referer TEXT NOT NULL DEFAULT ''");
+    // v1.3.2 频道级源地址保护三态：follow 跟随全局 / proxy 强制代理 / direct 强制直连。
+    // 运营商单播源（如联通单播）只认网内地址，云服务器代理连不上，这类频道设 direct，
+    // 即使全局开代理订阅里也是直连地址；公网源可设 proxy 防盗。导入默认 follow。
+    if (!in_array('protect_mode', $cols, true)) $pdo->exec("ALTER TABLE channels ADD COLUMN protect_mode TEXT NOT NULL DEFAULT 'follow'");
     $cols = array_column($pdo->query("PRAGMA table_info(members)")->fetchAll(), 'name');
     if (!in_array('play_count', $cols, true)) $pdo->exec("ALTER TABLE members ADD COLUMN play_count INTEGER NOT NULL DEFAULT 0");
     if (!in_array('last_play_at', $cols, true)) $pdo->exec("ALTER TABLE members ADD COLUMN last_play_at TEXT");
@@ -150,10 +154,33 @@ function server_secret(): string {
 function b64u(string $s): string { return rtrim(strtr(base64_encode($s), '+/', '-_'), '='); }
 function b64u_decode(string $s): string { return (string)base64_decode(strtr($s, '-_', '+/')); }
 // 分片代理地址：只接受本站签发的（HMAC + 过期时间），不接受任意 url 参数，防 SSRF 拿服务器当跳板
-function seg_sign(string $url, int $memberId, int $ttl = 21600): string {
-    $exp = time() + $ttl;
+function seg_sign(string $url, int $memberId, int $ttl = 0): string {
+    $exp = time() + ($ttl > 0 ? $ttl : proxy_url_ttl());
     $payload = $exp . '|' . $memberId . '|' . $url;
     return b64u($payload) . '.' . hash_hmac('sha256', $payload, server_secret());
+}
+// 代理播放地址签名（v1.3.2）：play.php?sig=...，HMAC 绑定会员+频道+过期时间，
+// 每次拉订阅现生成，会员 token 本身不出现在地址里。地址被转发出去，过期自动失效，
+// 播放器重新拉订阅拿新地址。有效期后台可调（默认 6 小时）。
+// 代理模式：light 轻量（只代理 m3u8 播放列表，分片直连源站 CDN，几乎不吃带宽，
+// 但分片域名会暴露）；full 全代理（列表+分片都转发，藏得彻底，每个观众一份流量）。默认轻量。
+function proxy_mode(): string { return setting('proxy_mode', 'light') === 'full' ? 'full' : 'light'; }
+function proxy_url_ttl(): int {
+    $h = (int)setting('proxy_url_ttl_hours', '6');
+    return in_array($h, [1, 6, 12, 24], true) ? $h * 3600 : 21600;
+}
+function play_sign(int $memberId, int $channelId): string {
+    $payload = (time() + proxy_url_ttl()) . '|' . $memberId . '|' . $channelId;
+    return b64u($payload) . '.' . hash_hmac('sha256', 'play:' . $payload, server_secret());
+}
+function play_verify(string $sig): ?array {
+    $pos = strrpos($sig, '.');
+    if ($pos === false) return null;
+    $payload = b64u_decode(substr($sig, 0, $pos));
+    if (!hash_equals(hash_hmac('sha256', 'play:' . $payload, server_secret()), substr($sig, $pos + 1))) return null;
+    $parts = explode('|', $payload, 3);
+    if (count($parts) !== 3 || (int)$parts[0] < time()) return null;
+    return ['member_id' => (int)$parts[1], 'channel_id' => (int)$parts[2]];
 }
 function seg_verify(string $sig): ?array {
     $pos = strrpos($sig, '.');
@@ -325,10 +352,25 @@ function member_pull_count_24h(int $memberId): int {
     return (int)($r['c'] ?? 0);
 }
 
+// 频道实际是否走代理：频道三态优先于全局开关（follow 才看全局）
+// udpxy 组播/TS 直播流识别：http://服务器:10009/udp/239.x.x.x:端口 这类没有 m3u8 列表。
+// 轻量模式订阅里仍是签名地址，play.php 校验后 302 跳真实源（不转发、不吃带宽，
+// 联通单播源靠播放器在网内直连）；只有管理员明确选全代理才转发（双倍吃带宽）
+function channel_is_stream_url(string $url): bool {
+    $path = strtolower(parse_url($url, PHP_URL_PATH) ?? '');
+    return strpos($path, '/udp/') !== false || strpos($path, '/rtp/') !== false
+        || preg_match('#\.(ts|flv|mp4)$#', $path);
+}
+function channel_use_proxy(array $ch): bool {
+    $mode = $ch['protect_mode'] ?? 'follow';
+    if ($mode === 'proxy') return true;
+    if ($mode === 'direct') return false;
+    return setting('source_protect', '0') === '1';
+}
 // 订阅/导出内容生成。$onlyEnabled=true 时只输出启用分类+启用频道。
-// $protectToken 非空时（会员订阅且开启源地址保护）：每条频道地址换成本站带 token 的
-// play.php 代理地址，真实源地址不出现在订阅里；为空时输出真实地址（管理员导出/关闭保护）。
-function build_playlist(string $type, bool $onlyEnabled = true, string $protectToken = '', string $baseUrl = '', ?array $fpMember = null): string {
+// $protectMemberId 非空时是会员订阅：每条频道按自己的三态决定走签名代理地址还是直连真实源；
+// 为空时是管理员导出，全部输出真实地址。
+function build_playlist(string $type, bool $onlyEnabled = true, string $protectMemberId = '', string $baseUrl = '', ?array $fpMember = null): string {
     $globalUa = trim(setting('global_ua'));
     $cats = q("SELECT * FROM categories" . ($onlyEnabled ? " WHERE enabled=1" : "") . " ORDER BY sort ASC, id ASC");
     $groups = [];
@@ -338,11 +380,15 @@ function build_playlist(string $type, bool $onlyEnabled = true, string $protectT
     }
     $chs = q("SELECT * FROM channels WHERE cat_id=0" . ($onlyEnabled ? " AND enabled=1" : "") . " ORDER BY sort ASC, id ASC");
     if ($chs) $groups[] = ['未分类', ($fpMember && fingerprint_enabled()) ? fingerprint_order($chs, (int)$fpMember['id']) : $chs];
-    $chanUrl = function (array $ch) use ($protectToken, $baseUrl): string {
-        if ($protectToken !== '' && preg_match('#^https?://#i', $ch['url'])) {
-            return $baseUrl . 'play.php?token=' . $protectToken . '&ch=' . (int)$ch['id'];
-        }
-        return $ch['url']; // rtmp/rtsp/udp 没法走 HTTP 代理，原样输出
+    $chanProxy = function (array $ch) use ($protectMemberId): bool {
+        // 轻量模式订阅里统一签名 play.php 地址，不显示真实源；play.php 对 m3u8 抓列表重写、
+        // 对 TS 组播/flv/单播流校验签名后 302 直连源站，服务器不转发流、不吃带宽
+        return $protectMemberId !== '' && preg_match('#^https?://#i', $ch['url']) && channel_use_proxy($ch);
+    };
+    $chanUrl = function (array $ch) use ($protectMemberId, $baseUrl, $chanProxy): string {
+        // 签名短时效地址：不带会员 token，过期自动失效，重新拉订阅拿新地址
+        if ($chanProxy($ch)) return $baseUrl . 'play.php?sig=' . play_sign((int)$protectMemberId, (int)$ch['id']);
+        return $ch['url']; // 直连频道 / rtmp/rtsp/udp 没法走 HTTP 代理，原样输出
     };
     $out = [];
     if ($type === 'm3u') {
@@ -352,7 +398,7 @@ function build_playlist(string $type, bool $onlyEnabled = true, string $protectT
             foreach ($chs as $ch) {
                 $logo = $ch['logo'] !== '' ? ' tvg-logo="' . str_replace('"', '', $ch['logo']) . '"' : '';
                 $out[] = '#EXTINF:-1' . $logo . ' group-title="' . str_replace('"', '', $catName) . '",' . $ch['name'];
-                if ($protectToken === '') { // 保护模式下 UA/Referer 由 play.php 服务端带，不下发给播放器
+                if (!$chanProxy($ch)) { // 代理频道 UA/Referer 由 play.php 服务端带，不下发；直连频道照常下发
                     $ua = trim($ch['ua']) !== '' ? trim($ch['ua']) : $globalUa;
                     if ($ua !== '') $out[] = '#EXTVLCOPT:http-user-agent=' . $ua;
                     if (trim($ch['referer'] ?? '') !== '') $out[] = '#EXTVLCOPT:http-referrer=' . trim($ch['referer']);
@@ -361,7 +407,10 @@ function build_playlist(string $type, bool $onlyEnabled = true, string $protectT
             }
         }
     } else {
-        if ($globalUa !== '' && $protectToken === '') $out[] = '#UA=' . $globalUa;
+        // txt 首行全局 UA：只要有直连频道就带（全代理时 UA 由服务端带，不用下发）
+        $hasDirect = false;
+        foreach ($groups as [, $gchs]) foreach ($gchs as $gch) if (!$chanProxy($gch)) { $hasDirect = true; break 2; }
+        if ($globalUa !== '' && $hasDirect) $out[] = '#UA=' . $globalUa;
         foreach ($groups as [$catName, $chs]) {
             $out[] = $catName . ',#genre#';
             foreach ($chs as $ch) $out[] = $ch['name'] . ',' . $chanUrl($ch);

@@ -1,4 +1,4 @@
-/* IPTV 管理系统 v1.1.2 — 8 组素雅双色主题（默认松石 #6CA9AE + 素灰 #576570），风格1克制动效 */
+/* IPTV 管理系统 v1.3.2 — 8 组素雅双色主题（默认松石 #6CA9AE + 素灰 #576570），风格1克制动效 */
 *{box-sizing:border-box}
 :root{--accent:#6CA9AE;--aux:#576570;--accent-text:#3F7D83;--accent-dark:#2F5F64;--on-accent:#fff;--ink:#24313a;--muted:#6b7a83;--line:#dde5e7;--bg:#eef3f3;--soft:#e7f0f0;--card:#fff;--sidebar:#3d4a52;--sidebar-deep:#323e45;--danger:#c0392b;--ok:#2e7d4f}
 html,body{margin:0;padding:0}
@@ -32,15 +32,22 @@ label input,label select,label textarea{margin-top:4px;color:var(--ink)}
 .form-inline label{min-width:150px}
 .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;max-width:860px}
 .form-grid .wide{grid-column:1/-1}
+/* 果冻开关固定 46x26。注意 .form-inline label{min-width:150px} 会命中嵌套的 .jelly label，
+   曾把开关撑到 150px 长（v1.3.2 修），所以这里显式清掉 min-width/flex 拉伸 */
 .switch-label{display:flex;align-items:center;gap:10px;padding-bottom:6px}
-.jelly{position:relative;display:inline-block;width:44px;height:24px;cursor:pointer;flex:none}
-.jelly input{opacity:0;width:0;height:0;position:absolute}
+.form-inline .switch-label{flex:0 1 auto;min-width:0}
+.jelly{position:relative;display:inline-block;width:46px;height:26px;min-width:46px;max-width:46px;cursor:pointer;flex:0 0 46px;align-self:center}
+.form-inline label.jelly,.form-grid label.jelly,.form label.jelly{min-width:46px;flex:0 0 46px}
+.jelly input{opacity:0;width:0;height:0;min-height:0;padding:0;margin:0;position:absolute}
 .jelly span{position:absolute;inset:0;background:color-mix(in srgb,var(--accent) 30%,#fff);border-radius:99px;transition:background .3s}
-.jelly span::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;background:#fff;border-radius:50%;transition:transform .35s cubic-bezier(.34,1.56,.64,1),width .2s;box-shadow:0 1px 3px rgba(0,0,0,.25)}
+.jelly span::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;background:#fff;border-radius:50%;transition:transform .35s cubic-bezier(.34,1.56,.64,1),width .2s;box-shadow:0 1px 3px rgba(0,0,0,.25)}
 .jelly input:checked+span{background:var(--accent)}
 .jelly input:checked+span::after{transform:translateX(20px)}
-.jelly:active span::after{width:24px}
+.jelly input:focus-visible+span{outline:2px solid var(--accent-dark);outline-offset:2px}
+.jelly:active span::after{width:26px}
 .jelly input:checked:active+span::after{transform:translateX(14px)}
+input[type=checkbox]{width:auto;min-height:0;padding:0}
+.test-result{margin:0 0 14px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:color-mix(in srgb,var(--soft) 45%,#fff);font-size:13px;white-space:pre-wrap;word-break:break-all}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:16px;box-shadow:0 1px 3px rgba(36,49,58,.05)}
 .card h2{margin:0 0 14px;font-size:16px}
 .card.narrow{max-width:480px}
@@ -178,6 +185,8 @@ input[type=file]{padding:6px 10px}
   .crumb{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .stat-grid{grid-template-columns:repeat(2,1fr)}
   .form-inline label{flex:1 1 130px;min-width:0}
+  .form-inline .switch-label{flex:0 1 auto}
+  .form-inline label.jelly{flex:0 0 46px}
   .form-inline .btn{flex:0 1 auto}
   .sub-tabs{max-width:none}
   .sub-tabs .tab{padding:8px 2px;font-size:13px}

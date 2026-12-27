@@ -2,6 +2,7 @@
 require __DIR__ . '/core/app.php';
 require __DIR__ . '/core/backup.php';
 require __DIR__ . '/core/upgrade.php';
+require __DIR__ . '/core/proxy.php';
 session_boot();
 security_headers();
 $siteName = setting('site_name', APP_NAME);
@@ -150,6 +151,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirect('index.php?r=member');
     }
 
+    // 频道测试（管理员，AJAX 返回 JSON）：从服务器测直连源 + 代理链路（抓取+播放列表重写）
+    if ($a === 'ch_test' && admin()) {
+        header('Content-Type: application/json; charset=utf-8');
+        $ch = q1("SELECT * FROM channels WHERE id=?", [(int)($_POST['id'] ?? 0)]);
+        if (!$ch) { echo json_encode(['ok' => false, 'msg' => '频道不存在']); exit; }
+        $ua = trim($ch['ua']) !== '' ? trim($ch['ua']) : trim(setting('global_ua'));
+        if ($ua === '') $ua = 'Mozilla/5.0';
+        $direct = proxy_probe($ch['url'], $ua, trim($ch['referer'] ?? ''));
+        // 代理链路：同一抓取 + 若是播放列表则实际重写一遍数分片，验证签名地址生成
+        $proxy = $direct;
+        if ($direct['ok'] && $direct['is_playlist']) {
+            // 实际重写一遍：分片/key/子列表应全部变成本站签名地址
+            $rewritten = rewrite_playlist($direct['body'], $direct['final_url'] ?: $ch['url'],
+                fn(string $u): string => 'play.php?seg=' . urlencode(seg_sign($u, 0)));
+            $proxy['rewrite_ok'] = substr_count($rewritten, 'play.php?seg=') >= $direct['segments'] && $direct['segments'] > 0;
+            $proxy['rewritten'] = substr_count($rewritten, 'play.php?seg=');
+        }
+        unset($direct['body'], $direct['final_url'], $proxy['body'], $proxy['final_url']);
+        $mode = $ch['protect_mode'] ?? 'follow';
+        $advice = '';
+        if (channel_is_stream_url($ch['url'])) {
+            $advice = '这是 TS 组播/flv 直播流（udpxy /udp/ 形式），没有 m3u8 播放列表：轻量模式订阅里是签名地址，播放时服务器校验后 302 跳真实源、不转发不吃带宽；全代理会转发整条流，双倍吃带宽，只有明确需要藏源时才选。';
+        }
+        if ($advice === '' && !$direct['ok'] && in_array($direct['error_cat'], ['timeout', 'connect'], true)) {
+            $advice = '可能是运营商单播/内网源，云服务器连不上，建议该频道设「强制直连」（编辑频道 → 源地址保护），播放器在网内直接播。';
+        } elseif ($advice === '' && !$direct['ok'] && $direct['error_cat'] === 'http') {
+            $advice = '检查频道 UA/Referer 是否填对，或源站是否封了服务器 IP；直连模式下会员播放器在自己网络里可能不受影响。';
+        } elseif ($advice === '' && $direct['ok'] && $mode === 'direct') {
+            $advice = '服务器能连上这个源，也可以改「强制代理」防盗（吃带宽）。';
+        } elseif ($advice === '' && $direct['ok']) {
+            $advice = '服务器能连上，代理播放应该没问题。';
+        }
+        proxy_log('ch_test', (int)$ch['id'], 0, $ch['url'], $direct['errno'], $direct['status'], $direct['ms'], $direct['error_cat']);
+        echo json_encode(['ok' => true, 'name' => $ch['name'], 'mode' => $mode,
+            'use_proxy' => channel_use_proxy($ch), 'direct' => $direct, 'proxy' => $proxy, 'advice' => $advice]);
+        exit;
+    }
+
     // 管理员动作
     $adm = admin();
     if ($adm) {
@@ -190,9 +229,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $name = clean_field($_POST['name'] ?? '', 100); $url = clean_field($_POST['url'] ?? '', 2000);
                 if ($name === '' || $url === '') { flash('频道名和播放地址必填', 'err'); break; }
                 if (!valid_stream_url($url)) { flash('播放地址格式不对，要以 http://、https://、rtmp:// 等开头', 'err'); break; }
-                $vals = [(int)($_POST['cat_id'] ?? 0), $name, $url, clean_field($_POST['logo'] ?? '', 1000), clean_field($_POST['ua'] ?? '', 300), clean_field($_POST['referer'] ?? '', 1000), (int)($_POST['sort'] ?? 0), isset($_POST['enabled']) ? 1 : 0];
-                if ($id) ex("UPDATE channels SET cat_id=?,name=?,url=?,logo=?,ua=?,referer=?,sort=?,enabled=? WHERE id=?", [...$vals, $id]);
-                else ex("INSERT INTO channels(cat_id,name,url,logo,ua,referer,sort,enabled) VALUES(?,?,?,?,?,?,?,?)", $vals);
+                $pm = in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'direct'], true) ? $_POST['protect_mode'] : 'follow';
+                $vals = [(int)($_POST['cat_id'] ?? 0), $name, $url, clean_field($_POST['logo'] ?? '', 1000), clean_field($_POST['ua'] ?? '', 300), clean_field($_POST['referer'] ?? '', 1000), (int)($_POST['sort'] ?? 0), isset($_POST['enabled']) ? 1 : 0, $pm];
+                if ($id) ex("UPDATE channels SET cat_id=?,name=?,url=?,logo=?,ua=?,referer=?,sort=?,enabled=?,protect_mode=? WHERE id=?", [...$vals, $id]);
+                else ex("INSERT INTO channels(cat_id,name,url,logo,ua,referer,sort,enabled,protect_mode) VALUES(?,?,?,?,?,?,?,?,?)", $vals);
                 flash('频道已保存'); $back = 'index.php?r=admin&page=channels'; break;
             case 'ch_toggle':
                 $id = (int)$_POST['id']; $c = q1("SELECT enabled FROM channels WHERE id=?", [$id]);
@@ -230,6 +270,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 set_setting('global_ua', clean_field($_POST['global_ua'] ?? '', 300));
                 set_setting('source_protect', isset($_POST['source_protect']) ? '1' : '0');
                 set_setting('allow_lan_source', isset($_POST['allow_lan_source']) ? '1' : '0');
+                set_setting('proxy_tls_fallback', isset($_POST['proxy_tls_fallback']) ? '1' : '0');
+                set_setting('proxy_ipv4', isset($_POST['proxy_ipv4']) ? '1' : '0');
+                set_setting('proxy_mode', ($_POST['proxy_mode'] ?? 'light') === 'full' ? 'full' : 'light');
+                $ttl = (int)($_POST['proxy_url_ttl_hours'] ?? 6);
+                set_setting('proxy_url_ttl_hours', (string)(in_array($ttl, [1, 6, 12, 24], true) ? $ttl : 6));
                 set_setting('max_ips_24h', (string)max(0, min(100, (int)($_POST['max_ips_24h'] ?? 3))));
                 set_setting('sub_pull_limit_1h', (string)max(0, min(10000, (int)($_POST['sub_pull_limit_1h'] ?? 30))));
                 set_setting('token_rotate_days', (string)max(0, min(365, (int)($_POST['token_rotate_days'] ?? 0))));
@@ -238,6 +283,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $palette = trim($_POST['theme_palette'] ?? 'turquoise');
                 if (isset(theme_palettes()[$palette])) set_setting('theme_palette', $palette);
                 flash('设置已保存'); break;
+            case 'rotate_server_secret':
+                set_setting('server_secret', bin2hex(random_bytes(32)));
+                flash('签名密钥已轮换，旧代理播放地址立即全失效，会员重新拉订阅即可恢复');
+                $back = 'index.php?r=admin&page=settings'; break;
             case 'admin_password':
                 if (!password_verify($_POST['old'] ?? '', $adm['pass_hash'])) { flash('原密码不对', 'err'); break; }
                 if (strlen($_POST['new'] ?? '') < 6) { flash('新密码至少 6 位', 'err'); break; }

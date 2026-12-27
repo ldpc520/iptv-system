@@ -74,7 +74,14 @@ if ($page === 'channels') {
     echo '<label>频道 UA（可选，覆盖全局）<input name="ua" value="' . h($edit['ua'] ?? '') . '" placeholder="留空用全局 UA"></label>';
     echo '<label>频道 Referer（可选）<input name="referer" value="' . h($edit['referer'] ?? '') . '" placeholder="源站防盗链要求时填"></label>';
     echo '<label>排序<input type="number" name="sort" value="' . (int)($edit['sort'] ?? 0) . '"></label>';
+    $pm = $edit['protect_mode'] ?? 'follow';
+    echo '<label>源地址保护<select name="protect_mode">'
+        . '<option value="follow"' . ($pm === 'follow' ? ' selected' : '') . '>跟随全局设置</option>'
+        . '<option value="proxy"' . ($pm === 'proxy' ? ' selected' : '') . '>强制代理（真实源不下发，吃带宽）</option>'
+        . '<option value="direct"' . ($pm === 'direct' ? ' selected' : '') . '>强制直连（单播/内网源选这个）</option>'
+        . '</select></label>';
     echo '<label class="switch-label">启用<label class="jelly"><input type="checkbox" name="enabled" ' . (!$edit || $edit['enabled'] ? 'checked' : '') . '><span></span></label></label>';
+    echo '<p class="muted wide">运营商单播源（如联通单播）只认网内地址，云服务器代理连不上会超时，这类频道选「强制直连」；公网源想防盗选「强制代理」。拿不准就点列表里的「测试」，连不上会提示。udpxy 组播地址（/udp/239.x.x.x:端口）是 TS 流没有播放列表：轻量模式订阅里是签名地址，播放时服务器校验后 302 跳真实源、不转发不吃带宽（单播源靠播放器在网内直连）；选全代理会转发整条流，双倍吃带宽。</p>';
     echo '<div><button class="btn btn-primary morph" type="submit">保存频道</button> ';
     if ($edit) echo '<a class="btn" href="index.php?r=admin&page=channels">取消编辑</a>';
     echo '</div></form></section>';
@@ -93,15 +100,19 @@ if ($page === 'channels') {
     foreach ($cats as $c) echo '<option value="' . $c['id'] . '"' . ($catFilter === (string)$c['id'] ? ' selected' : '') . '>' . h($c['name']) . '</option>';
     echo '</select></label><button class="btn" type="submit">筛选</button>';
     echo '<a class="btn" href="index.php?r=export&type=txt">导出 TXT</a><a class="btn" href="index.php?r=export&type=m3u">导出 M3U</a></form>';
+    echo '<div id="chTestResult" class="test-result hidden"></div>';
     echo '<form method="post" data-confirm="批量删除选中的频道？">' . csrf_field() . '<input type="hidden" name="a" value="ch_batch_delete">';
-    echo '<div class="table-wrap"><table><thead><tr><th><input type="checkbox" id="checkAll"></th><th>频道名</th><th>分类</th><th>播放地址</th><th>UA</th><th>启用</th><th>操作</th></tr></thead><tbody>';
+    echo '<div class="table-wrap"><table><thead><tr><th><input type="checkbox" id="checkAll"></th><th>频道名</th><th>分类</th><th>播放地址</th><th>UA</th><th>保护</th><th>启用</th><th>操作</th></tr></thead><tbody>';
     foreach ($rows as $row) {
         echo '<tr><td><input type="checkbox" class="row-check" name="ids[]" value="' . $row['id'] . '"></td>';
         echo '<td>' . ($row['logo'] ? '<img class="logo" src="' . h($row['logo']) . '" alt="" onerror="this.remove()"> ' : '') . h($row['name']) . '</td>';
         echo '<td>' . h($row['cat_name'] ?? '未分类') . '</td><td class="url-cell" title="' . h($row['url']) . '">' . h($row['url']) . '</td>';
-        echo '<td>' . ($row['ua'] !== '' ? '<span title="' . h($row['ua']) . '">专属</span>' : '<span class="muted">全局</span>') . '</td><td>';
+        echo '<td>' . ($row['ua'] !== '' ? '<span title="' . h($row['ua']) . '">专属</span>' : '<span class="muted">全局</span>') . '</td>';
+        $pmLabel = ['proxy' => '强制代理', 'direct' => '强制直连'][$row['protect_mode'] ?? 'follow'] ?? '跟随全局';
+        echo '<td>' . $pmLabel . '</td><td>';
         echo '<label class="jelly"><input type="checkbox" ' . ($row['enabled'] ? 'checked' : '') . ' data-toggle-channel="' . $row['id'] . '"><span></span></label></td>';
         echo '<td class="ops"><a class="btn btn-sm" href="index.php?r=admin&page=channels&edit=' . $row['id'] . '">编辑</a>';
+        echo '<button class="btn btn-sm" type="button" data-ch-test="' . $row['id'] . '" data-ch-name="' . h($row['name']) . '" title="从服务器测直连源和代理链路">测试</button>';
         echo '<button class="btn btn-sm btn-danger hold-btn" type="button" data-hold-action="ch_delete" data-hold-id="' . $row['id'] . '" title="长按删除">长按删除</button></td></tr>';
     }
     echo '</tbody></table></div><button class="btn btn-danger" type="submit">批量删除选中</button></form>';
@@ -216,6 +227,19 @@ if ($page === 'settings') {
     echo '<label class="switch-label">泄露指纹（默认开）：每个会员订阅的频道顺序做轻微的专属微调，m3u 里带一行会员标识注释（播放器忽略）。订阅被转发泄露时，在「泄露溯源」粘贴泄露内容就能定位是哪个会员，查到后禁用或重置他的订阅<label class="jelly"><input type="checkbox" name="fingerprint" ' . (setting('fingerprint', '1') === '1' ? 'checked' : '') . '><span></span></label></label>';
     echo '<label class="switch-label">源地址保护代理（默认关，吃带宽）：订阅里每条频道换成本站代理地址，真实源不下发、过期播放立刻失效。代价是每个观众的播放流量都走你的服务器转发，观众越多带宽吃得越多，不划算一般别开<label class="jelly"><input type="checkbox" name="source_protect" ' . (setting('source_protect', '0') === '1' ? 'checked' : '') . '><span></span></label></label>';
     echo '<label class="switch-label">允许内网源（只对上面的代理生效；自家 udpxy 等 192.168 源才开，关着可防导入的恶意源把服务器当内网跳板）<label class="jelly"><input type="checkbox" name="allow_lan_source" ' . (setting('allow_lan_source', '0') === '1' ? 'checked' : '') . '><span></span></label></label>';
+    echo '<label class="switch-label">代理忽略源站证书错误（默认开）：源站 HTTPS 证书过期/自签时，代理先按正常校验抓，失败再降级不校验重试。频道地址是你自己填的，降级风险主要是中间人换源；关掉则证书有问题的源直接播不了<label class="jelly"><input type="checkbox" name="proxy_tls_fallback" ' . (setting('proxy_tls_fallback', '1') === '1' ? 'checked' : '') . '><span></span></label></label>';
+    echo '<label class="switch-label">代理强制 IPv4（默认关）：源域名同时有 IPv6 记录且服务器 IPv6 不通时，代理会卡在超时。开了只走 IPv4，源只有 IPv6 时别开<label class="jelly"><input type="checkbox" name="proxy_ipv4" ' . (setting('proxy_ipv4', '0') === '1' ? 'checked' : '') . '><span></span></label></label>';
+    echo '<p class="muted">频道级三态优先于全局：编辑频道可设「强制代理 / 强制直连」。联通单播这类只认网内地址的源，云服务器代理连不上（超时 502 不是程序坏了），设强制直连即可；公网源设强制代理防盗。频道列表点「测试」能从服务器实测连不连得上。</p>';
+    echo '<label>代理模式<select name="proxy_mode">'
+        . '<option value="light"' . (proxy_mode() === 'light' ? ' selected' : '') . '>轻量代理（只代理播放列表，几乎不吃带宽，默认）</option>'
+        . '<option value="full"' . (proxy_mode() === 'full' ? ' selected' : '') . '>全代理（列表+分片都转发，吃带宽）</option>'
+        . '</select></label>';
+    echo '<p class="muted">轻量代理：服务器只抓 m3u8 播放列表并签名重写，分片直连源站 CDN，视频流量不走你的服务器，几乎不吃带宽；取舍是分片域名会暴露，源站分片如果没有时效签名，懂行的人能扒到分片地址。全代理：列表和分片都转发，真实源藏得彻底，但每个观众一份播放流量，带宽吃得厉害。两种模式都要求服务器能连上源站，单播源云服务器连不上，两种都不可用，必须设强制直连。udpxy 组播 TS 流没有播放列表，轻量模式订阅里统一签名地址，播放时 302 跳真实源（跳转后真实地址会出现在播放器请求里，懂行的人能抓到，但订阅文件本身不暴露、签名过期失效）；只有明确选全代理才转发整条流（双倍吃带宽）。</p>';
+    $ttlH = (int)setting('proxy_url_ttl_hours', '6');
+    echo '<label>代理地址有效期（小时）。订阅里的代理播放地址是签名短时效地址（不带会员 token），每次拉订阅现生成；地址被转发出去，过期自动失效，播放器重新拉订阅拿到新地址。有效期越短越防转发，但播放器长时间不拉订阅会播不了、要手动刷新订阅；6 小时一般够用<select name="proxy_url_ttl_hours">';
+    foreach ([1, 6, 12, 24] as $h) echo '<option value="' . $h . '"' . ($ttlH === $h ? ' selected' : '') . '>' . $h . ' 小时</option>';
+    echo '</select></label>';
+    echo '<p class="muted">签名地址解决的是代理地址被转发长期使用的问题；解决不了单播源云服务器连不上的问题，那个靠频道设「强制直连」。</p>';
     echo '<p class="muted">直连模式下真实源地址就在订阅里，会员把订阅转发出去，别人能看，但 IP 上限和拉取上限会卡住共享，指纹能查出是谁发的。真要连源都不给人看，只能开代理吃带宽，二选一。</p></div>';
     echo '<div class="palette-field"><span class="palette-title">会员过期处理</span>';
     echo '<label>过期保留天数（默认 30 天）。过期后订阅马上失效、不能重置地址，但账号先保留这段时间，会员登录兑换新卡密就能续费恢复；超过保留天数还没续费，账号自动删除（卡密使用记录保留）。填 0 = 过期就删，会员没有续费机会，慎用<input type="number" name="expire_grace_days" min="0" max="3650" value="' . expire_grace_days() . '"></label>';
@@ -234,7 +258,11 @@ if ($page === 'settings') {
         echo '<small>' . $p[2] . ' / ' . $p[3] . '</small></label>';
     }
     echo '</div></div>';
-    echo '<button class="btn btn-primary morph" type="submit">保存设置</button></form></section>';
+    echo '<button class="btn btn-primary morph" type="submit">保存设置</button></form>';
+    echo '<form method="post" class="inline-form" data-confirm="轮换签名密钥后，所有已发出的代理播放地址和分片地址立即失效，会员重新拉订阅即可恢复。确定轮换？">' . csrf_field()
+        . '<input type="hidden" name="a" value="rotate_server_secret">'
+        . '<button class="btn btn-danger" type="submit">轮换签名密钥（旧代理地址立即全失效）</button></form>';
+    echo '<p class="muted">怀疑代理地址被大量转发时轮换一次：旧地址马上全废，会员播放器重新拉订阅拿新地址，不用换订阅 token。</p></section>';
 }
 
 if ($page === 'password') {
