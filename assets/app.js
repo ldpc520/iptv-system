@@ -363,3 +363,44 @@
   var hl = document.querySelector('tr.row-hl');
   if (hl) setTimeout(function () { hl.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 150);
 })();
+
+// v1.3.10：操作列下拉菜单（Popover，fixed 定位避开表格横滑裁剪）
+(function () {
+  var openPop = null, openBtn = null, openHome = null;
+  function close() {
+    if (openPop) { openPop.hidden = true; if (openHome) openHome.appendChild(openPop); }
+    openHome = null;
+    if (openBtn) openBtn.setAttribute('aria-expanded', 'false');
+    openPop = null; openBtn = null;
+  }
+  function place(btn, pop) {
+    var r = btn.getBoundingClientRect();
+    pop.hidden = false;
+    var pw = pop.offsetWidth, ph = pop.offsetHeight;
+    var left = Math.min(r.right - pw, window.innerWidth - pw - 8);
+    left = Math.max(8, left);
+    var top = r.bottom + 6;
+    if (top + ph > window.innerHeight - 8) top = Math.max(8, r.top - ph - 6);
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+  }
+  document.querySelectorAll('.ops-menu').forEach(function (menu) {
+    var btn = menu.querySelector('.ops-toggle');
+    var pop = menu.querySelector('.ops-pop');
+    if (!btn || !pop) return;
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (openPop === pop) { close(); return; }
+      close();
+      openPop = pop; openBtn = btn; openHome = menu;
+      document.body.appendChild(pop); // 挂到 body，避免祖先动画 transform 带偏 fixed 定位
+      btn.setAttribute('aria-expanded', 'true');
+      place(btn, pop);
+    });
+    pop.addEventListener('click', function (e) { e.stopPropagation(); });
+  });
+  document.addEventListener('click', close);
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+  window.addEventListener('resize', function () { if (openPop && openBtn) place(openBtn, openPop); });
+  window.addEventListener('scroll', function () { if (openPop && openBtn) place(openBtn, openPop); }, true);
+})();

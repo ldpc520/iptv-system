@@ -81,13 +81,14 @@ if ($page === 'categories') {
     foreach ($rows as $row) {
         echo '<tr id="cat-' . $row['id'] . '"' . ((int)($_GET['hl'] ?? 0) === (int)$row['id'] ? ' class="row-hl"' : '') . '><td><input type="checkbox" form="catBatchForm" name="ids[]" value="' . $row['id'] . '"></td><td>' . h($row['name']) . '</td><td>' . (int)$row['n'] . '</td><td>' . protect_mode_label($row['protect_mode'] ?? 'follow') . '</td><td>' . (int)$row['sort'] . '</td><td>';
         echo '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="cat_toggle"><input type="hidden" name="id" value="' . $row['id'] . '"><label class="jelly"><input type="checkbox" ' . ($row['enabled'] ? 'checked' : '') . ' onchange="this.form.submit()"><span></span></label></form></td>';
-        echo '<td class="ops"><a class="btn btn-sm" href="index.php?r=admin&page=categories&edit=' . $row['id'] . '">编辑</a>';
+        echo '<td class="ops"><div class="ops-cell"><a class="btn btn-sm" href="index.php?r=admin&page=categories&edit=' . $row['id'] . '">编辑</a>';
+        echo '<div class="ops-menu"><button class="btn btn-sm ops-toggle" type="button" aria-haspopup="true" aria-expanded="false">操作 ▾</button><div class="ops-pop" hidden>';
         foreach (['up' => '上移', 'down' => '下移'] as $dir => $label) {
-            echo '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="cat_move"><input type="hidden" name="id" value="' . $row['id'] . '"><input type="hidden" name="dir" value="' . $dir . '"><button class="btn btn-sm" type="submit">' . $label . '</button></form>';
+            echo '<form method="post">' . csrf_field() . '<input type="hidden" name="a" value="cat_move"><input type="hidden" name="id" value="' . $row['id'] . '"><input type="hidden" name="dir" value="' . $dir . '"><button class="ops-item" type="submit">' . $label . '</button></form>';
         }
-        echo '<form method="post" class="inline" data-confirm="删除分类「' . h($row['name']) . '」？其中 ' . (int)$row['n'] . ' 个频道将移到未分类。">' . csrf_field() . '<input type="hidden" name="a" value="cat_delete"><input type="hidden" name="mode" value="move"><input type="hidden" name="id" value="' . $row['id'] . '"><button class="btn btn-sm btn-danger" type="submit">删除</button></form>';
-        echo '<form method="post" class="inline" data-confirm="连带删除分类「' . h($row['name']) . '」和其中 ' . (int)$row['n'] . ' 个频道？删了找不回。">' . csrf_field() . '<input type="hidden" name="a" value="cat_delete"><input type="hidden" name="mode" value="delete"><input type="hidden" name="id" value="' . $row['id'] . '"><button class="btn btn-sm btn-danger" type="submit">连频道删</button></form>';
-        echo '</td></tr>';
+        echo '<form method="post" data-confirm="删除分类「' . h($row['name']) . '」？其中 ' . (int)$row['n'] . ' 个频道将移到未分类。">' . csrf_field() . '<input type="hidden" name="a" value="cat_delete"><input type="hidden" name="mode" value="move"><input type="hidden" name="id" value="' . $row['id'] . '"><button class="ops-item ops-danger" type="submit">删除（频道移到未分类）</button></form>';
+        echo '<form method="post" data-confirm="连带删除分类「' . h($row['name']) . '」和其中 ' . (int)$row['n'] . ' 个频道？删了找不回。">' . csrf_field() . '<input type="hidden" name="a" value="cat_delete"><input type="hidden" name="mode" value="delete"><input type="hidden" name="id" value="' . $row['id'] . '"><button class="ops-item ops-danger" type="submit">连频道一起删</button></form>';
+        echo '</div></div></div></td></tr>';
     }
     echo '</tbody></table></div><p class="muted">停用的分类不会出现在会员订阅里。删分类默认把频道移到未分类，「连频道删」才一起删。代理模式优先级：频道强制设置 &gt; 分类模式 &gt; 全局开关。</p></section>'; tab_panel_close();
 }
@@ -246,13 +247,17 @@ if ($page === 'members') {
         echo '<td>' . (int)($m['play_count'] ?? 0) . ' 次</td>';
         $ipN = member_ip_count_24h((int)$m['id']); $ipLimit = (int)setting('max_ips_24h', '3');
         echo '<td>' . ($ipLimit > 0 && $ipN >= $ipLimit ? '<span class="status-bad">' . $ipN . '（达上限）</span>' : $ipN) . '</td>'; echo '<td>' . h($m['last_sub_at'] ?? '-') . ($m['last_sub_ip'] ? '<br><span class="muted">' . h($m['last_sub_ip']) . '</span>' : '') . '</td>';
-        echo '<td class="ops">';
-        echo '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="member_network"><input type="hidden" name="id" value="' . $m['id'] . '"><select name="operator" title="运营商">' . operator_options(clean_operator($m['operator'] ?? '全网通')) . '</select><select name="province" title="省份">' . province_options(clean_province($m['province'] ?? '全国')) . '</select><button class="btn btn-sm" type="submit">改宽带</button></form>';
-        echo '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="member_add_days"><input type="hidden" name="id" value="' . $m['id'] . '"><input type="number" name="days" value="30" class="days-input" title="加减天数"><button class="btn btn-sm" type="submit">加天数</button></form>';
-        echo '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="member_toggle"><input type="hidden" name="id" value="' . $m['id'] . '"><button class="btn btn-sm" type="submit">' . ((int)$m['status'] ? '禁用' : '启用') . '</button></form>';
-        echo '<form method="post" class="inline" data-confirm="重置该会员订阅地址？旧地址立即失效。">' . csrf_field() . '<input type="hidden" name="a" value="member_reset_token"><input type="hidden" name="id" value="' . $m['id'] . '"><button class="btn btn-sm" type="submit">重置订阅</button></form>';
-        echo '<form method="post" class="inline" data-confirm="删除会员「' . h($m['username']) . '」？">' . csrf_field() . '<input type="hidden" name="a" value="member_delete"><input type="hidden" name="id" value="' . $m['id'] . '"><button class="btn btn-sm btn-danger" type="submit">删除</button></form>';
-        echo '</td></tr>';
+        // 操作列：宽带下拉常驻，其余动作收进「操作 ▾」下拉（Popover），避免按钮挤压重叠
+        echo '<td class="ops"><div class="ops-cell">';
+        echo '<form method="post" class="net-form">' . csrf_field() . '<input type="hidden" name="a" value="member_network"><input type="hidden" name="id" value="' . $m['id'] . '"><select name="operator" title="运营商">' . operator_options(clean_operator($m['operator'] ?? '全网通')) . '</select><select name="province" title="省份">' . province_options(clean_province($m['province'] ?? '全国')) . '</select><button class="btn btn-sm" type="submit">改宽带</button></form>';
+        echo '<div class="ops-menu"><button class="btn btn-sm ops-toggle" type="button" aria-haspopup="true" aria-expanded="false">操作 ▾</button><div class="ops-pop" hidden>';
+        echo '<a class="ops-item" href="' . h(sub_url($m['token'], 'm3u')) . '" target="_blank" rel="noopener">预览 M3U 订阅</a>';
+        echo '<a class="ops-item" href="' . h(sub_url($m['token'], 'txt')) . '" target="_blank" rel="noopener">预览 TXT 订阅</a>';
+        echo '<form method="post" class="ops-days">' . csrf_field() . '<input type="hidden" name="a" value="member_add_days"><input type="hidden" name="id" value="' . $m['id'] . '"><input type="number" name="days" value="30" class="days-input" title="加减天数"><button class="btn btn-sm" type="submit">加天数</button></form>';
+        echo '<form method="post">' . csrf_field() . '<input type="hidden" name="a" value="member_toggle"><input type="hidden" name="id" value="' . $m['id'] . '"><button class="ops-item" type="submit">' . ((int)$m['status'] ? '禁用' : '启用') . '</button></form>';
+        echo '<form method="post" data-confirm="重置该会员订阅地址？旧地址立即失效。">' . csrf_field() . '<input type="hidden" name="a" value="member_reset_token"><input type="hidden" name="id" value="' . $m['id'] . '"><button class="ops-item" type="submit">重置订阅</button></form>';
+        echo '<form method="post" data-confirm="删除会员「' . h($m['username']) . '」？">' . csrf_field() . '<input type="hidden" name="a" value="member_delete"><input type="hidden" name="id" value="' . $m['id'] . '"><button class="ops-item ops-danger" type="submit">删除</button></form>';
+        echo '</div></div></div></td></tr>';
     }
     echo '</tbody></table></div></section>'; tab_panel_close();
 }

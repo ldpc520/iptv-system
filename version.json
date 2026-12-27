@@ -1,5 +1,5 @@
 {
-  "version": "1.3.9",
-  "url": "https://img.sdjy.eu.org/iptv-system/iptv-manager-v1.3.9.zip",
-  "notes": "后台多功能区改 TAB 标签切换：频道/分类/会员/卡密列表与添加分开，设置分站点/防盗/会员过期/主题四区，升级分远程/上传/本地/记录；编辑自动切编辑 TAB，保存回列表高亮，刷新保持当前 TAB"
+  "version": "1.3.10",
+  "url": "https://img.sdjy.eu.org/iptv-system/iptv-manager-v1.3.10.zip",
+  "notes": "会员管理操作列改下拉菜单不再重叠（预览订阅/加天数/禁用/重置/删除），分类操作同样收进下拉；会员中心订阅地址加预览按钮，新窗口打开"
 }

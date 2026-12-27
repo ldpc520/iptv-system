@@ -721,7 +721,7 @@ if ($r === 'member') {
         . ($expired ? '当前已过期，地址拉不到频道，兑换续费后自动恢复，不用换地址。' : '') . '</p>';
     foreach (['m3u', 'txt'] as $t) {
         $u = sub_url($me['token'], $t);
-        echo '<label class="sub-label">' . strtoupper($t) . ' 订阅' . ($expired ? ' · 已失效' : '') . '</label><div class="copy-row"><input readonly value="' . h($u) . '" id="sub-' . $t . '"><button class="btn copy-btn" data-copy="sub-' . $t . '" type="button">复制</button></div>';
+        echo '<label class="sub-label">' . strtoupper($t) . ' 订阅' . ($expired ? ' · 已失效' : '') . '</label><div class="copy-row"><input readonly value="' . h($u) . '" id="sub-' . $t . '"><button class="btn copy-btn" data-copy="sub-' . $t . '" type="button">复制</button><a class="btn" href="' . h($u) . '" target="_blank" rel="noopener">预览</a></div>';
     }
     if ($expired) {
         echo '<p><button class="btn btn-danger" type="button" disabled title="过期不能重置">重置订阅地址（已过期，不能重置）</button></p>';
