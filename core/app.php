@@ -1,8 +1,8 @@
 <?php
-// IPTV 管理系统 v1.3.14 核心：数据库、会话、工具函数
+// IPTV 管理系统 v1.3.15 核心：数据库、会话、工具函数
 declare(strict_types=1);
 date_default_timezone_set('Asia/Shanghai');
-define('APP_VERSION', '1.3.14');
+define('APP_VERSION', '1.3.15');
 define('APP_AUTHOR', '风语轮迹');
 define('APP_NAME', 'IPTV 管理系统');
 

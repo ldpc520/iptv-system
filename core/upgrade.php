@@ -53,6 +53,40 @@ function up_last_log(): string
     return trim($text);
 }
 
+// 解析 upgrade.log 为条目数组（新→旧）：每行「时间 说明」，按关键词分 成功/失败/检测。
+// 日志文件格式不变，只改显示；解析不了的行也原样列出，不丢记录。
+function up_log_entries(): array
+{
+    $file = up_data_dir() . '/upgrade.log';
+    if (!is_file($file)) return [];
+    $lines = file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
+    $out = [];
+    foreach (array_reverse($lines) as $line) {
+        $line = trim($line);
+        if ($line === '') continue;
+        $time = ''; $text = $line;
+        if (preg_match('/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s+(.*)$/', $line, $m)) {
+            $time = $m[1]; $text = $m[2];
+        }
+        if (preg_match('/失败|无效|不通过|无法|没找到|异常|拒绝|未执行/', $text)) {
+            $kind = 'fail'; $label = '失败';
+        } elseif (preg_match('/升级完成|下载成功|校验通过|已是最新|已备份|解压完成/', $text)) {
+            $kind = 'ok'; $label = '成功';
+        } else {
+            $kind = 'info'; $label = '检测';
+        }
+        $out[] = ['time' => $time, 'text' => $text, 'kind' => $kind, 'label' => $label];
+    }
+    return $out;
+}
+
+// 清空升级记录（删日志文件，下次升级自动重建）
+function up_clear_log(): bool
+{
+    $file = up_data_dir() . '/upgrade.log';
+    return !is_file($file) || @unlink($file);
+}
+
 /* ---------------- 清单 ---------------- */
 
 // 服务器环境变量覆盖（本地测试用）：设了就只用它，下载也只用清单 url

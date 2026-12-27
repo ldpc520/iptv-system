@@ -574,12 +574,19 @@ if ($page === 'backup') {
 }
 
 if ($page === 'upgrade') {
-    $lastLog = up_last_log();
+    $upEntries = up_log_entries();
+    $upLatest = $upEntries[0] ?? null;
     echo '<section class="card rise"><h2>在线升级</h2><ol class="timeline">'
         . '<li><span class="tl-dot"></span><div><strong>当前版本 v' . APP_VERSION . '</strong><p>'
         . ($updateInfo ? '发现新版本 v' . h($updateInfo['version']) . ($updateInfo['notes'] ? '：' . h($updateInfo['notes']) : '') : '已是最新版本（首次打开/刷新后台时检测一次，切页不检测）')
         . '</p></div></li>'
-        . '<li><span class="tl-dot"></span><div><strong>最近升级记录</strong><p>' . ($lastLog !== '' ? h($lastLog) : '暂无升级记录，升级后日志写入 data/upgrade.log') . '</p></div></li></ol>';
+        . '<li><span class="tl-dot"></span><div><strong>最近升级记录</strong><p>'
+        . ($upLatest
+            ? '<span class="up-badge up-' . $upLatest['kind'] . '">' . $upLatest['label'] . '</span> '
+              . h($upLatest['time']) . ' ' . h(mb_strlen($upLatest['text']) > 60 ? mb_substr($upLatest['text'], 0, 60) . '…' : $upLatest['text'])
+              . '（共 ' . count($upEntries) . ' 条，详情见下方「升级记录」TAB）'
+            : '暂无升级记录，升级后日志写入 data/upgrade.log')
+        . '</p></div></li></ol>';
     if (!class_exists('ZipArchive')) {
         echo '<p class="status-bad">服务器 PHP 未开启 zip 扩展，无法在线升级。请在宝塔 PHP 设置里安装 zip 扩展，或手动上传覆盖（别覆盖 data/）。</p>';
     } else {
@@ -606,11 +613,28 @@ if ($page === 'upgrade') {
             . '<label>zip 文件名<input name="local_file" required placeholder="如 iptv-manager-v1.1.2.zip"></label>'
             . '<input type="hidden" name="a" value="upgrade_local"><button class="btn" type="submit">从本地文件升级</button></form>';
         tab_panel_close(); tab_panel_open('upgrade', 'log', 'remote');
-        $upLogFile = dirname(db_path()) . '/upgrade.log';
-        $upTail = is_file($upLogFile) ? array_slice(array_filter(array_map('trim', file($upLogFile) ?: [])), -30) : [];
         echo '<h3>升级记录</h3>';
-        if (!$upTail) echo '<p class="muted">暂无升级记录，升级后日志写入 data/upgrade.log。</p>';
-        else echo '<pre class="log-box">' . h(implode("\n", array_reverse($upTail))) . '</pre>';
+        if (!$upEntries) {
+            echo '<p class="muted">暂无升级记录，升级后日志写入 data/upgrade.log。</p>';
+        } else {
+            // 每条一行：时间 + 结果徽标 + 说明；长 URL 截断显示、悬停看全
+            $renderEntry = static function (array $e): string {
+                $text = preg_replace_callback('#https?://[^\s）)]+#', static function (array $m): string {
+                    return '<span class="up-url" title="' . h($m[0]) . '">' . h($m[0]) . '</span>';
+                }, h($e['text']));
+                return '<li class="up-log-row"><span class="up-log-time">' . h($e['time']) . '</span>'
+                    . '<span class="up-badge up-' . $e['kind'] . '">' . $e['label'] . '</span>'
+                    . '<span class="up-log-text">' . $text . '</span></li>';
+            };
+            echo '<ul class="up-log">' . implode('', array_map($renderEntry, array_slice($upEntries, 0, 20))) . '</ul>';
+            if (count($upEntries) > 20) {
+                echo '<details class="up-log-more"><summary>展开全部（还有 ' . (count($upEntries) - 20) . ' 条）</summary>'
+                    . '<ul class="up-log">' . implode('', array_map($renderEntry, array_slice($upEntries, 20))) . '</ul></details>';
+            }
+            echo '<form method="post" data-confirm="确定清空全部升级记录？日志文件会被删除，不影响程序和数据。">' . csrf_field()
+                . '<input type="hidden" name="a" value="upgrade_log_clear">'
+                . '<button class="btn btn-sm btn-danger" type="submit">清空记录</button></form>';
+        }
         tab_panel_close();
     }
     echo '</section>';

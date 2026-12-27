@@ -585,6 +585,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 flash($msg, $ok ? 'ok' : 'err');
                 $back = 'index.php?r=admin&page=upgrade#upload';
                 break;
+            case 'upgrade_log_clear':
+                $cleared = up_clear_log();
+                flash($cleared ? '升级记录已清空' : '清空失败：日志文件删不掉，请检查 data/ 目录权限', $cleared ? 'ok' : 'err');
+                $back = 'index.php?r=admin&page=upgrade#log';
+                break;
             case 'upgrade_local':
                 [$ok, $msg] = up_local((string)($_POST['local_file'] ?? ''));
                 flash($msg, $ok ? 'ok' : 'err');
