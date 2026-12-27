@@ -211,7 +211,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($folderScript) {
             $advice = $direct['ok']
                 ? '这是文件夹脚本（data/proxy-scripts/），已在服务端执行测试并生成播放地址。订阅里是签名 play 地址，无签名/过期不会执行脚本；脚本本身不用改。'
-                : '这是文件夹脚本，执行失败：确认脚本已在后台「设置 → 防盗与代理」上传、文件名与线路地址一致，且脚本在服务器上能正常运行。';
+                : '这是文件夹脚本，执行失败：确认脚本已在后台「设置 → 文件夹脚本」上传、文件名与线路地址一致，且脚本在服务器上能正常运行。';
         } elseif ($scriptSign) {
             $advice = $direct['ok']
                 ? '这是脚本签名线路，已带时效签名测试，脚本端守卫校验通过。订阅里是签名 play 地址，播放时自动附加 exp+sign 跳脚本，后台只存基础地址不用改。'
@@ -425,10 +425,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $palette = trim($_POST['theme_palette'] ?? 'turquoise');
                 if (isset(theme_palettes()[$palette])) set_setting('theme_palette', $palette);
                 flash('设置已保存');
-                $retTab = in_array($_POST['ret_tab'] ?? 'site', ['site', 'protect', 'member', 'theme'], true) ? $_POST['ret_tab'] : 'site';
+                $retTab = in_array($_POST['ret_tab'] ?? 'site', ['site', 'protect', 'scripts', 'member', 'theme'], true) ? $_POST['ret_tab'] : 'site';
                 $back = 'index.php?r=admin&page=settings#' . $retTab; break;
             case 'script_upload':
-                $back = 'index.php?r=admin&page=settings#protect';
+                $back = 'index.php?r=admin&page=settings#scripts';
                 $f = $_FILES['script_file'] ?? null;
                 if (!$f || ($f['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK || empty($f['tmp_name']) || !is_uploaded_file($f['tmp_name'])) {
                     flash('没有收到脚本文件（或文件超过服务器上传上限）', 'err'); break;
@@ -448,7 +448,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 flash("脚本 $name 已上传，线路地址填 proxy-scripts/$name?id=频道参数 即可");
                 break;
             case 'script_delete':
-                $back = 'index.php?r=admin&page=settings#protect';
+                $back = 'index.php?r=admin&page=settings#scripts';
                 $name = clean_script_name((string)($_POST['name'] ?? ''));
                 if ($name === null || !is_file(proxy_scripts_dir() . '/' . $name)) { flash('脚本不存在', 'err'); break; }
                 @unlink(proxy_scripts_dir() . '/' . $name);
@@ -457,7 +457,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'rotate_server_secret':
                 set_setting('server_secret', bin2hex(random_bytes(32)));
                 flash('签名密钥已轮换，旧代理播放地址立即全失效，会员重新拉订阅即可恢复');
-                $back = 'index.php?r=admin&page=settings#protect'; break;
+                $back = 'index.php?r=admin&page=settings#' . (($_POST['ret'] ?? '') === 'protect' ? 'protect' : 'scripts'); break;
+            case 'data_recheck':
+                $st = data_exposure_status(true);
+                flash($st === 'safe' ? '重新检测：data/ 已挡住，数据库和脚本不能直接下载'
+                    : ($st === 'exposed' ? '重新检测：data/ 仍能直接访问，请按页面提示加 Nginx deny 后再测' : '重新检测：暂时测不准，请确认 data deny 配置'),
+                    $st === 'exposed' ? 'err' : 'ok');
+                $back = 'index.php?r=admin&page=settings#scripts'; break;
             case 'admin_password':
                 if (!password_verify($_POST['old'] ?? '', $adm['pass_hash'])) { flash('原密码不对', 'err'); break; }
                 if (strlen($_POST['new'] ?? '') < 6) { flash('新密码至少 6 位', 'err'); break; }
@@ -649,7 +655,7 @@ if ($r === 'download_guard' && admin()) {
 if ($r === 'download_key_template' && admin()) {
     header('Content-Type: application/x-httpd-php');
     header('Content-Disposition: attachment; filename="timed-proxy-key.php"');
-    echo "<?php\n// 把 IPTV 后台「设置 → 防盗与代理」里显示的系统签名密钥填到引号里。\n"
+    echo "<?php\n// 把 IPTV 后台「设置 → 文件夹脚本」里显示的系统签名密钥填到引号里。\n"
         . "// 本文件与 timed-proxy-guard.php、代理脚本放同一目录，不要进仓库、不要外发。\n"
         . "// 后台轮换签名密钥后，这里要同步更新。\nreturn '在这里填系统签名密钥';\n";
     exit;

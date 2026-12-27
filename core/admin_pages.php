@@ -141,7 +141,7 @@ if ($page === 'channels') {
         echo '</fieldset>';
     }
     echo '</div></div>';
-    echo '<p class="muted wide">订阅按会员运营商过滤频道：全网通会员只看得到有全网通线路的频道，运营商会员能看到该运营商（同省或全国）单播频道 + 全网通频道，其它运营商/省份的单播频道不显示，分类下频道全被过滤时分类也不出现。可见线路内选线优先级：同省同运营商 &gt; 同运营商全国 &gt; 同省全网通 &gt; 全网通全国。运营商单播线路（联通/电信/移动）只认网内地址，代理模式选「强制跳转」：订阅是签名地址，打开立即 302 让播放器在网内直连，秒开；公网全网通线路想防盗选「强制代理」。线路没强制设置时跟随所在分类，分类也没设才看全局。udpxy 组播地址（/udp/239.x.x.x:端口）是 TS 流没有播放列表，轻量模式自动 302；全代理转发整条流双倍吃带宽。触电类 PHP 代理脚本两种用法：①把原始脚本放进站点 proxy-scripts/ 文件夹（不用改脚本），线路地址填 proxy-scripts/itouchtv.php?id=1197，自动签名：订阅是签名 play 地址，验签后系统服务端执行脚本生成播放地址，无签名/过期不执行；②脚本在外部地址，打开该线路「脚本签名」开关，播放时自动附加时效签名（默认 6 小时）跳脚本，脚本端放守卫校验。已放置脚本清单和宝塔禁止直接访问的配置在「设置 → 防盗与代理」。</p>';
+    echo '<p class="muted wide">订阅按会员运营商过滤频道：全网通会员只看得到有全网通线路的频道，运营商会员能看到该运营商（同省或全国）单播频道 + 全网通频道，其它运营商/省份的单播频道不显示，分类下频道全被过滤时分类也不出现。可见线路内选线优先级：同省同运营商 &gt; 同运营商全国 &gt; 同省全网通 &gt; 全网通全国。运营商单播线路（联通/电信/移动）只认网内地址，代理模式选「强制跳转」：订阅是签名地址，打开立即 302 让播放器在网内直连，秒开；公网全网通线路想防盗选「强制代理」。线路没强制设置时跟随所在分类，分类也没设才看全局。udpxy 组播地址（/udp/239.x.x.x:端口）是 TS 流没有播放列表，轻量模式自动 302；全代理转发整条流双倍吃带宽。触电类 PHP 代理脚本两种用法：①把原始脚本放进站点 proxy-scripts/ 文件夹（不用改脚本），线路地址填 proxy-scripts/itouchtv.php?id=1197，自动签名：订阅是签名 play 地址，验签后系统服务端执行脚本生成播放地址，无签名/过期不执行；②脚本在外部地址，打开该线路「脚本签名」开关，播放时自动附加时效签名（默认 6 小时）跳脚本，脚本端放守卫校验。已放置脚本清单在「设置 → 文件夹脚本」。</p>';
     echo '<div><button class="btn btn-primary morph" type="submit">保存频道</button> ';
     echo '<a class="btn" href="index.php?r=admin&page=channels#list" data-tab-go="channels:list">取消</a>';
     echo '</div></form></section>'; tab_panel_close();
@@ -314,7 +314,7 @@ if ($page === 'settings') {
         'VLC' => 'VLC/3.0.20 LibVLC/3.0.20',
         '浏览器' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
     ];
-    page_tabs('settings', ['site' => '站点与 UA', 'protect' => '防盗与代理', 'member' => '会员过期', 'theme' => '主题配色'], 'site');
+    page_tabs('settings', ['site' => '站点与 UA', 'protect' => '防盗与代理', 'scripts' => '文件夹脚本', 'member' => '会员过期', 'theme' => '主题配色'], 'site');
     echo '<section class="card rise"><h2>站点设置</h2><form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="settings_save">'
         . '<input type="hidden" name="ret_tab" value="site" data-tab-field="settings">';
     tab_panel_open('settings', 'site', 'site');
@@ -346,6 +346,11 @@ if ($page === 'settings') {
     echo '</select></label>';
     echo '<p class="muted">签名地址解决的是代理地址被转发长期使用的问题；解决不了单播源云服务器连不上的问题，那个靠频道设「强制直连」。</p>';
     echo '<p class="muted">直连模式下真实源地址就在订阅里，会员把订阅转发出去，别人能看，但 IP 上限和拉取上限会卡住共享，指纹能查出是谁发的。真要连源都不给人看，只能开代理吃带宽，二选一。</p></div>';
+    echo '<div class="palette-field"><span class="palette-title">签名密钥</span>';
+    echo '<p class="muted">代理播放地址、外部脚本时效地址都用这把系统签名密钥签名。密钥截图/转发泄露了立刻轮换：轮换后旧签名地址全部失效（403），会员重新拉订阅拿新地址；外部脚本端 timed-proxy-key.php 要同步更新成新密钥；文件夹脚本（「文件夹脚本」TAB 上传的）不用管，自动跟随新密钥。密钥本身默认打码，在「文件夹脚本」TAB 点「显示密钥」才露。</p>';
+    echo '<form method="post" class="inline-form" data-confirm="轮换签名密钥后，所有已发出的签名播放地址立即失效，会员重新拉订阅即可恢复；外部脚本 key 文件要同步更新。确定轮换？">' . csrf_field()
+        . '<input type="hidden" name="a" value="rotate_server_secret"><input type="hidden" name="ret" value="protect">'
+        . '<button class="btn btn-danger" type="submit">轮换签名密钥（旧签名地址立即全失效）</button></form></div>';
     echo '<div class="palette-field"><span class="palette-title">版本检测与速度</span>';
     echo '<p class="muted">只在首次打开后台或刷新后台时检测一次新版（异步进行，不阻塞页面打开），切换标签页不检测、直接用缓存显示角标；升级页可手动「立即检测」。后台打开慢多半是服务器没开 OPcache：宝塔 → 软件商店 → PHP 设置 → 性能调整/扩展里开启 OPcache 后重启 PHP，页面响应会明显变快。</p></div>'; tab_panel_close();
     tab_panel_open('settings', 'member', 'site');
@@ -367,8 +372,8 @@ if ($page === 'settings') {
         echo '<small>' . $p[2] . ' / ' . $p[3] . '</small></label>';
     }
     echo '</div></div>'; tab_panel_close();
-    echo '<button class="btn btn-primary morph" type="submit">保存设置</button></form>';
-    tab_panel_open('settings', 'protect', 'site');
+    echo '<button class="btn btn-primary morph" type="submit" data-tab-hide="settings:scripts">保存设置</button></form>';
+    tab_panel_open('settings', 'scripts', 'site');
     echo '<div class="palette-field"><span class="palette-title">文件夹脚本（推荐，脚本不用改，后台直接上传）</span>';
     echo '<p class="muted">把正常 PHP 代理源码（如触电 itouchtv.php，未修改、能直接播放那种）在这里上传，存到 <code>data/proxy-scripts/</code>，不用登录宝塔、不用改 Nginx。频道线路地址填 <code>proxy-scripts/itouchtv.php?id=1197</code> 就行：订阅自动出签名 play 地址，验签（会员/频道/线路/时效默认 6 小时）后系统才在服务端执行脚本生成播放地址；无签名、过期、改参数一律拒绝且不执行脚本。不用改脚本、不用部署守卫和密钥。批量导入填这种地址也自动签名。只上传你信任的脚本：脚本在服务器上以网站用户权限执行。</p>';
     echo '<form method="post" enctype="multipart/form-data" class="form form-inline">' . csrf_field()
@@ -391,11 +396,14 @@ if ($page === 'settings') {
     } else {
         echo '<p class="muted">还没有上传脚本。把 itouchtv.php 这类原始脚本上传上来，清单会立即显示在这里。</p>';
     }
-    $dataStatus = data_exposure_status();
+    $dataStatus = data_exposure_status(true);
+    echo '<form method="post" class="inline-form">' . csrf_field()
+        . '<input type="hidden" name="a" value="data_recheck">'
+        . '<button class="btn btn-sm" type="submit">重新检测 data/ 直访</button></form>';
     if ($dataStatus === 'exposed') {
-        echo '<p class="muted" style="color:#c0392b"><strong>警告：data/ 目录能被直接访问，数据库和脚本都可能被下载！</strong>Apache 靠 data/.htaccess 已挡；宝塔 Nginx 请在站点配置 server { } 里加 <code>location ^~ /data/ { deny all; }</code> 后重载（这是 data 的安全默认，不是为脚本单独改的）。</p>';
+        echo '<p class="muted" style="color:#c0392b"><strong>警告：data/ 目录能被直接访问，数据库和脚本都可能被下载！</strong>Apache 靠 data/.htaccess 已挡；宝塔 Nginx 请在站点配置 server { } 里加 <code>location ^~ /data/ { deny all; }</code> 后重载（这是 data 的安全默认，不是为脚本单独改的），改完点上面「重新检测」。</p>';
     } elseif ($dataStatus === 'safe') {
-        echo '<p class="muted">data/ 直访自检：已挡住（数据库和脚本不能直接下载），不用为脚本改 Nginx。正常播放走订阅签名地址，系统是服务端执行脚本，不走网址。在线升级不覆盖 data/，脚本不会丢；备份选「数据库 + 附件」时脚本随备份一起走。</p>';
+        echo '<p class="muted" style="color:#1e7d32"><strong>data/ 直访自检：已挡住 ✓</strong>（数据库和脚本不能直接下载），不用为脚本改 Nginx。正常播放走订阅签名地址，系统是服务端执行脚本，不走网址。在线升级不覆盖 data/，脚本不会丢；备份选「数据库 + 附件」时脚本随备份一起走。</p>';
     } else {
         echo '<p class="muted">data/ 直访自检：暂时测不准。保险起见确认宝塔 Nginx 站点配置里有 <code>location ^~ /data/ { deny all; }</code>（data 的安全默认）；Apache 靠 data/.htaccess 已挡。脚本在 data/ 里，不用再为 proxy-scripts 单独改 Nginx。</p>';
     }
@@ -404,8 +412,11 @@ if ($page === 'settings') {
     echo '<p class="muted">线路打开「脚本签名」后，后台只存脚本基础地址（如 php/itouchtv.php?id=xxx）永不手动改；订阅里是签名 play 地址，播放时系统自动附加 exp+sign（与代理地址共用同一把系统签名密钥、同一有效期）跳脚本。脚本端部署三步：①下载守卫 timed-proxy-guard.php 放到代理脚本同目录；②下载密钥文件模板 timed-proxy-key.php 放同目录，把下面显示的系统签名密钥填进去；③代理脚本最开头加一行 require __DIR__ . \'/timed-proxy-guard.php\';。之后无签名、过期、改 id 等参数一律 403，不生成 CDN 地址。列表模式（?list）同样要签名，守卫里有 timed_proxy_signed_url() 给列表输出的每条地址签名。</p>';
     echo '<p><a class="btn" href="index.php?r=download_guard">下载脚本守卫 timed-proxy-guard.php</a> '
         . '<a class="btn" href="index.php?r=download_key_template">下载密钥文件模板 timed-proxy-key.php</a></p>';
-    echo '<label>系统签名密钥（填到脚本同目录 timed-proxy-key.php，不要外发、不要进仓库）'
-        . '<input readonly value="' . h(server_secret()) . '" onclick="this.select()"></label>';
+    echo '<label>系统签名密钥（填到脚本同目录 timed-proxy-key.php，不要外发、不要进仓库；默认打码防截图泄露，点「显示」才露）'
+        . '<input type="password" id="serverSecret" readonly value="' . h(server_secret()) . '" autocomplete="off"></label>'
+        . '<p><button class="btn btn-sm" type="button" id="toggleSecret">显示密钥</button> '
+        . '<button class="btn btn-sm copy-btn" type="button" data-copy="serverSecret">复制密钥</button></p>'
+        . '<p class="muted">密钥一旦截图/转发泄露，立刻用下面「轮换签名密钥」换一把，并同步更新脚本端 timed-proxy-key.php。</p>';
     echo '<p class="muted">密钥文件直接访问只执行 return、不输出内容；保险起见再禁掉它：Nginx 加 location = /php/timed-proxy-key.php { deny all; }（路径换成你的脚本目录），Apache 在该目录 .htaccess 加 &lt;Files "timed-proxy-key.php"&gt;Require all denied&lt;/Files&gt;。轮换下面这把签名密钥后，脚本端 timed-proxy-key.php 要同步更新，否则脚本地址全部 403。</p></div>';
     echo '<form method="post" class="inline-form" data-confirm="轮换签名密钥后，所有已发出的代理播放地址和分片地址立即失效，会员重新拉订阅即可恢复。确定轮换？">' . csrf_field()
         . '<input type="hidden" name="a" value="rotate_server_secret">'

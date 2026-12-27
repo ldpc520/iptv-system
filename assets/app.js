@@ -85,6 +85,17 @@
     b.addEventListener('click', function () { copyText(b.dataset.text, b); });
   });
 
+  // 系统签名密钥默认打码，点显示才露（防截图泄露）
+  var toggleSecret = document.getElementById('toggleSecret');
+  if (toggleSecret) toggleSecret.addEventListener('click', function () {
+    var input = document.getElementById('serverSecret');
+    if (!input) return;
+    var show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    toggleSecret.textContent = show ? '隐藏密钥' : '显示密钥';
+    if (show) input.select();
+  });
+
   // UA 预设一键填
   document.querySelectorAll('.preset-ua').forEach(function (b) {
     b.addEventListener('click', function () {
@@ -337,6 +348,9 @@
       tabs.forEach(function (t) { t.classList.toggle('active', t.dataset.tab === key); });
       panels.forEach(function (p) { p.classList.toggle('on', p.dataset.tabPanel === key); });
       document.querySelectorAll('[data-tab-field="' + group + '"]').forEach(function (f) { f.value = key; });
+      document.querySelectorAll('[data-tab-hide^="' + group + ':"]').forEach(function (el) {
+        el.style.display = (el.dataset.tabHide === group + ':' + key) ? 'none' : '';
+      });
       if (pushHash) history.replaceState(null, '', '#' + key);
       requestAnimationFrame(function () { move(activeTab()); });
     }

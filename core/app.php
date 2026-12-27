@@ -1,8 +1,8 @@
 <?php
-// IPTV 管理系统 v1.3.13 核心：数据库、会话、工具函数
+// IPTV 管理系统 v1.3.14 核心：数据库、会话、工具函数
 declare(strict_types=1);
 date_default_timezone_set('Asia/Shanghai');
-define('APP_VERSION', '1.3.13');
+define('APP_VERSION', '1.3.14');
 define('APP_AUTHOR', '风语轮迹');
 define('APP_NAME', 'IPTV 管理系统');
 
@@ -15,10 +15,11 @@ function data_migrate(): void {
 }
 // 安全自检：从公网视角试下载自己的数据库。Apache 靠 data/.htaccess 挡，
 // Nginx 必须配 location ^~ /data/ { deny all; }，没配的话整个库（token/卡密/密码哈希）会被人下走。
-// 结果缓存 1 小时，后台总览显示。
-function data_exposure_status(): string {
+// 结果只短缓存 60 秒防总览频繁自测；设置页进入和「重新检测」强制实测（$force），
+// 避免加了 Nginx deny 后警告还挂着旧结果。
+function data_exposure_status(bool $force = false): string {
     $cached = setting('data_check_result'); $at = (int)setting('data_check_at', '0');
-    if ($cached !== '' && time() - $at < 3600) return $cached;
+    if (!$force && $cached !== '' && time() - $at < 60) return $cached;
     $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
     $dir = rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/'), '/');
     $url = $scheme . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . $dir . '/data/iptv.db';
@@ -304,7 +305,7 @@ function script_signed_url(string $base, ?int $exp = null): string {
 
 // ---- proxy-scripts 文件夹脚本（v1.3.13 起放 data/proxy-scripts/）----
 // 把正常 PHP 代理源码（如触电 itouchtv.php，未修改、能直接播放那种）在后台
-// 「设置 → 防盗与代理」上传到 data/proxy-scripts/，线路地址填
+// 「设置 → 文件夹脚本」上传到 data/proxy-scripts/，线路地址填
 // proxy-scripts/itouchtv.php?id=1197，系统自动按脚本签名处理：订阅出签名 play
 // 地址，play.php 验签（会员/频道/线路/时效）后才在服务端 include 执行脚本，
 // 捕获其 302/输出再给播放器。无签名/过期/篡改不执行脚本。不用改脚本、不用部署
