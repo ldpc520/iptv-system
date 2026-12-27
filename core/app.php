@@ -1,8 +1,8 @@
 <?php
-// IPTV 管理系统 v1.3.12 核心：数据库、会话、工具函数
+// IPTV 管理系统 v1.3.13 核心：数据库、会话、工具函数
 declare(strict_types=1);
 date_default_timezone_set('Asia/Shanghai');
-define('APP_VERSION', '1.3.12');
+define('APP_VERSION', '1.3.13');
 define('APP_AUTHOR', '风语轮迹');
 define('APP_NAME', 'IPTV 管理系统');
 
@@ -10,6 +10,8 @@ function db_path(): string { return dirname(__DIR__) . '/data/iptv.db'; }
 function data_migrate(): void {
     $dir = dirname(__DIR__) . '/data';
     if (!is_file("$dir/index.html")) @file_put_contents("$dir/index.html", '');
+    if (!is_file("$dir/.htaccess")) @file_put_contents("$dir/.htaccess", "Require all denied\nDeny from all\n");
+    proxy_scripts_ensure();
 }
 // 安全自检：从公网视角试下载自己的数据库。Apache 靠 data/.htaccess 挡，
 // Nginx 必须配 location ^~ /data/ { deny all; }，没配的话整个库（token/卡密/密码哈希）会被人下走。
@@ -184,7 +186,7 @@ function clean_field(string $s, int $maxLen = 500): string {
 }
 function valid_stream_url(string $url): bool {
     if (strlen($url) > 2000 || preg_match('/\s/', $url)) return false;
-    // proxy-scripts/ 文件夹内的 PHP 代理脚本相对路径（如 proxy-scripts/itouchtv.php?id=1197）
+    // 文件夹脚本相对路径（如 proxy-scripts/itouchtv.php?id=1197，实际存 data/proxy-scripts/）
     if (is_proxy_script_url($url)) return resolve_proxy_script($url) !== null || !is_file(proxy_scripts_dir() . '/' . basename(parse_url(normalize_line_url($url), PHP_URL_PATH)));
     return (bool)preg_match('#^(https?|rtmp|rtsp|udp)://[^\s]+$#i', $url);
 }
@@ -300,19 +302,50 @@ function script_signed_url(string $base, ?int $exp = null): string {
         . '?' . http_build_query($params);
 }
 
-// ---- proxy-scripts/ 文件夹脚本（v1.3.12）----
-// 把正常 PHP 代理源码（如触电 itouchtv.php，未修改、能直接播放那种）放进站点目录
-// proxy-scripts/ 文件夹，线路地址填 proxy-scripts/itouchtv.php?id=1197，系统自动按
-// 脚本签名处理：订阅出签名 play 地址，play.php 验签（会员/频道/线路/时效）后才在
-// 服务端 include 执行脚本，捕获其 302/输出再给播放器。无签名/过期/篡改不执行脚本。
-// 不用改脚本、不用部署守卫/key。直接访问该目录靠 .htaccess（Apache）+ 宝塔 Nginx
-// location 规则拒绝（见 proxy-scripts/README.md 与设置页），双保险。
-function proxy_scripts_dir(): string { return dirname(__DIR__) . '/proxy-scripts'; }
-// 归一化线路地址：本站完整 URL 指向 proxy-scripts/xxx.php 时转成相对路径存库，
+// ---- proxy-scripts 文件夹脚本（v1.3.13 起放 data/proxy-scripts/）----
+// 把正常 PHP 代理源码（如触电 itouchtv.php，未修改、能直接播放那种）在后台
+// 「设置 → 防盗与代理」上传到 data/proxy-scripts/，线路地址填
+// proxy-scripts/itouchtv.php?id=1197，系统自动按脚本签名处理：订阅出签名 play
+// 地址，play.php 验签（会员/频道/线路/时效）后才在服务端 include 执行脚本，
+// 捕获其 302/输出再给播放器。无签名/过期/篡改不执行脚本。不用改脚本、不用部署
+// 守卫/key、不用登录宝塔上传。脚本放 data/ 里（本就禁直接访问），不用再为
+// proxy-scripts 改 Nginx；data 禁访问仍是安全默认，设置页有直访自检警告。
+// v1.3.12 的根目录 proxy-scripts/ 方式废弃：旧脚本首次访问自动搬进 data。
+function proxy_scripts_dir(): string { return dirname(__DIR__) . '/data/proxy-scripts'; }
+// 自动建目录+保护文件，并把 v1.3.12 根目录 proxy-scripts/ 里的旧脚本搬过来（同名不覆盖）
+function proxy_scripts_ensure(): void {
+    $dir = proxy_scripts_dir();
+    if (!is_dir($dir)) @mkdir($dir, 0775, true);
+    if (!is_dir($dir)) return;
+    if (!is_file("$dir/.htaccess")) @file_put_contents("$dir/.htaccess",
+        "# Apache：禁止直接访问本目录所有文件（脚本只能经系统签名地址服务端执行）\nRequire all denied\n<IfModule !mod_authz_core.c>\n  Order deny,allow\n  Deny from all\n</IfModule>\n");
+    if (!is_file("$dir/index.php")) @file_put_contents("$dir/index.php",
+        "<?php\n// data/proxy-scripts/ 目录守卫：直接访问本目录一律 403。\nhttp_response_code(403);\nheader('Content-Type: text/plain; charset=utf-8');\nexit(\"403 Forbidden\\n\");\n");
+    if (!is_file("$dir/index.html")) @file_put_contents("$dir/index.html", '');
+    $legacy = dirname(__DIR__) . '/proxy-scripts';
+    if (is_dir($legacy) && !is_file("$dir/.legacy-migrated")) {
+        foreach (scandir($legacy) ?: [] as $f) {
+            if (strtolower($f) === 'index.php' || strtolower(pathinfo($f, PATHINFO_EXTENSION)) !== 'php') continue;
+            $src = "$legacy/$f"; $dst = "$dir/$f";
+            if (is_file($src) && !is_link($src) && !file_exists($dst)) @copy($src, $dst);
+        }
+        @file_put_contents("$dir/.legacy-migrated", date('Y-m-d H:i:s') . "\n");
+    }
+}
+// 上传/删除/下载共用的脚本文件名校验：只允许直属 .php，防穿越与保留名
+function clean_script_name(string $name): ?string {
+    $name = trim($name);
+    if (str_contains($name, '/') || str_contains($name, '\\')) return null;
+    if ($name === '' || strlen($name) > 120 || $name[0] === '.'
+        || !preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*\.php$/', $name)
+        || str_contains($name, '..') || strtolower($name) === 'index.php') return null;
+    return $name;
+}
+// 归一化线路地址：本站完整 URL 指向 (data/)proxy-scripts/xxx.php 时转成相对路径存库，
 // 换域名/端口不用改频道；相对路径去掉 ./ 和前导 /
 function normalize_line_url(string $url): string {
     $url = trim($url);
-    if (preg_match('#^(?:https?://([^/]+))?/?(?:\./)?proxy-scripts/([^/?\#]+\.php)(\?[^\#]*)?$#i', $url, $m)) {
+    if (preg_match('#^(?:https?://([^/]+))?/?(?:\./)?(?:data/)?proxy-scripts/([^/?\#]+\.php)(\?[^\#]*)?$#i', $url, $m)) {
         $host = $m[1] ?? '';
         if ($host === '' || strcasecmp($host, $_SERVER['HTTP_HOST'] ?? '') === 0) {
             return 'proxy-scripts/' . rawurldecode($m[2]) . ($m[3] ?? '');
@@ -323,7 +356,7 @@ function normalize_line_url(string $url): string {
 function is_proxy_script_url(string $url): bool {
     return (bool)preg_match('#^proxy-scripts/[^/?\#\\\\]+\.php(\?[^\#]*)?$#i', normalize_line_url($url));
 }
-// 解析并校验脚本文件：只允许 proxy-scripts/ 目录内直属 .php，防目录穿越
+// 解析并校验脚本文件：只允许 data/proxy-scripts/ 目录内直属 .php，防目录穿越
 // （../、绝对路径、URL 编码绕过、子目录、符号链接跳出目录一律拒绝）。
 // 返回 [绝对路径, 参数数组]，非法返回 null。
 function resolve_proxy_script(string $url): ?array {
@@ -332,6 +365,7 @@ function resolve_proxy_script(string $url): ?array {
     $file = rawurldecode($m[1]);
     if ($file !== basename($file) || str_contains($file, '..') || str_contains($file, "\0")
         || strtolower($file) === 'index.php') return null;
+    proxy_scripts_ensure();
     $dir = realpath(proxy_scripts_dir());
     if ($dir === false) return null;
     $path = realpath($dir . '/' . $file);
@@ -343,6 +377,7 @@ function resolve_proxy_script(string $url): ?array {
 }
 // 后台设置页列已放置脚本（文件名/大小/修改时间），确认放对位置；index.php 是守卫不列
 function list_proxy_scripts(): array {
+    proxy_scripts_ensure();
     $dir = proxy_scripts_dir();
     if (!is_dir($dir)) return [];
     $out = [];
@@ -361,7 +396,7 @@ function list_proxy_scripts(): array {
 function run_proxy_script(string $url): array {
     $fail = ['ok' => false, 'location' => '', 'body' => '', 'code' => 0, 'content_type' => '', 'file' => '', 'error' => ''];
     $r = resolve_proxy_script($url);
-    if (!$r) { $fail['error'] = '脚本不存在或路径不合法（只允许 proxy-scripts/ 目录内 .php 文件）'; return $fail; }
+    if (!$r) { $fail['error'] = '脚本不存在或路径不合法（只允许后台上传到 data/proxy-scripts/ 的 .php 文件）'; return $fail; }
     [$path, $params, $file] = $r;
     $fail['file'] = $file;
     $oldGet = $_GET; $oldReq = $_REQUEST; $oldCwd = getcwd();

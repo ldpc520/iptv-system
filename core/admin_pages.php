@@ -211,7 +211,7 @@ if ($page === 'import') {
     echo '<label>整批线路代理模式<select name="protect_mode"><option value="follow">跟随分类/全局</option><option value="redirect">强制跳转（单播表选这个）</option><option value="proxy">强制代理</option><option value="direct">强制直连</option></select></label></div>';
     echo '<p class="muted">同分类同名频道会自动合并为多线路：先导全网通表，再导广东联通表，同名频道就挂上第二条广东联通线路，不会重复建频道。会员订阅按自己绑定的运营商/省份过滤频道并选线：全网通会员看不到单播频道，运营商会员看到单播+全网通频道。</p>';
     echo '<p class="muted">触电类 PHP 脚本频道两种用法：①脚本放在站点 <code>proxy-scripts/</code> 文件夹里（原始脚本不用改），导入地址填 <code>proxy-scripts/itouchtv.php?id=1197</code>，自动签名、不用开下面开关；②脚本在外部地址（如 http://你的IP/itouchtv.php?id=1197），打开下面「整批脚本签名」开关，脚本端需放守卫文件校验。两种都是订阅出签名地址、后台只存基础地址永不手动改。</p>';
-    echo '<label class="switch-label">整批脚本签名（外部 PHP 代理脚本表打开；proxy-scripts/ 文件夹地址自动签名不用开）<label class="jelly"><input type="checkbox" name="script_sign"><span></span></label></label>';
+    echo '<label class="switch-label">整批脚本签名（外部 PHP 代理脚本表打开；文件夹脚本地址 proxy-scripts/… 自动签名不用开）<label class="jelly"><input type="checkbox" name="script_sign"><span></span></label></label>';
     echo '<label class="switch-label">重复线路跳过<label class="jelly"><input type="checkbox" name="dedupe" checked><span></span></label></label>';
     echo '<button class="btn btn-primary morph" type="submit">开始导入</button></form></section>';
 }
@@ -369,19 +369,37 @@ if ($page === 'settings') {
     echo '</div></div>'; tab_panel_close();
     echo '<button class="btn btn-primary morph" type="submit">保存设置</button></form>';
     tab_panel_open('settings', 'protect', 'site');
-    echo '<div class="palette-field"><span class="palette-title">proxy-scripts/ 文件夹脚本（推荐，脚本不用改）</span>';
-    echo '<p class="muted">把正常 PHP 代理源码（如触电 itouchtv.php，未修改、能直接播放那种）用宝塔文件管理放进站点目录 <code>proxy-scripts/</code> 文件夹，频道线路地址填 <code>proxy-scripts/itouchtv.php?id=1197</code> 就行：订阅自动出签名 play 地址，验签（会员/频道/线路/时效默认 6 小时）后系统才在服务端执行脚本生成播放地址；无签名、过期、改参数一律拒绝且不执行脚本。不用改脚本、不用部署守卫和密钥。批量导入填这种地址也自动签名。</p>';
+    echo '<div class="palette-field"><span class="palette-title">文件夹脚本（推荐，脚本不用改，后台直接上传）</span>';
+    echo '<p class="muted">把正常 PHP 代理源码（如触电 itouchtv.php，未修改、能直接播放那种）在这里上传，存到 <code>data/proxy-scripts/</code>，不用登录宝塔、不用改 Nginx。频道线路地址填 <code>proxy-scripts/itouchtv.php?id=1197</code> 就行：订阅自动出签名 play 地址，验签（会员/频道/线路/时效默认 6 小时）后系统才在服务端执行脚本生成播放地址；无签名、过期、改参数一律拒绝且不执行脚本。不用改脚本、不用部署守卫和密钥。批量导入填这种地址也自动签名。只上传你信任的脚本：脚本在服务器上以网站用户权限执行。</p>';
+    echo '<form method="post" enctype="multipart/form-data" class="form form-inline">' . csrf_field()
+        . '<input type="hidden" name="a" value="script_upload">'
+        . '<label>选择 PHP 脚本（.php，最大 2MB）<input type="file" name="script_file" accept=".php" required></label>'
+        . '<label class="switch-label">同名覆盖<label class="jelly"><input type="checkbox" name="overwrite"><span></span></label></label>'
+        . '<button class="btn btn-primary morph" type="submit">上传脚本</button></form>';
     $scripts = list_proxy_scripts();
     if ($scripts) {
-        echo '<div class="table-wrap"><table><thead><tr><th>已放置脚本</th><th>大小</th><th>修改时间</th><th>线路地址填法</th></tr></thead><tbody>';
-        foreach ($scripts as $sc) echo '<tr><td>' . h($sc['name']) . '</td><td>' . number_format($sc['size']) . ' 字节</td><td>' . date('Y-m-d H:i:s', $sc['mtime']) . '</td><td><code>proxy-scripts/' . h($sc['name']) . '?id=频道参数</code></td></tr>';
+        echo '<div class="table-wrap"><table><thead><tr><th>已上传脚本</th><th>大小</th><th>修改时间</th><th>线路地址填法</th><th>操作</th></tr></thead><tbody>';
+        foreach ($scripts as $sc) {
+            echo '<tr><td>' . h($sc['name']) . '</td><td>' . number_format($sc['size']) . ' 字节</td><td>' . date('Y-m-d H:i:s', $sc['mtime']) . '</td>'
+                . '<td><code>proxy-scripts/' . h($sc['name']) . '?id=频道参数</code></td>'
+                . '<td class="ops"><a class="btn btn-sm" href="index.php?r=script_download&name=' . urlencode($sc['name']) . '">下载备份</a> '
+                . '<form method="post" class="inline" data-confirm="删除脚本「' . h($sc['name']) . '」？引用它的线路将无法播放。">' . csrf_field()
+                . '<input type="hidden" name="a" value="script_delete"><input type="hidden" name="name" value="' . h($sc['name']) . '">'
+                . '<button class="btn btn-sm btn-danger" type="submit">删除</button></form></td></tr>';
+        }
         echo '</tbody></table></div>';
     } else {
-        echo '<p class="muted">proxy-scripts/ 里还没有脚本。把 itouchtv.php 这类原始脚本放进去，刷新本页就能看到清单。</p>';
+        echo '<p class="muted">还没有上传脚本。把 itouchtv.php 这类原始脚本上传上来，清单会立即显示在这里。</p>';
     }
-    echo '<p class="muted">禁止直接访问（双保险）：Apache 靠文件夹内 .htaccess 已挡；宝塔 Nginx 要在站点配置里加一段（宝塔 → 网站 → 设置 → 配置文件，放在 server { } 里，保存后重载）：</p>';
-    echo '<p><code>location ^~ /proxy-scripts/ { deny all; }</code></p>';
-    echo '<p class="muted">加好后浏览器直接打开 你的域名/proxy-scripts/itouchtv.php?id=1197 应返回 403；正常播放走订阅签名地址不受影响（系统是服务端执行脚本，不走网址）。在线升级不会覆盖你放进去的脚本。</p></div>';
+    $dataStatus = data_exposure_status();
+    if ($dataStatus === 'exposed') {
+        echo '<p class="muted" style="color:#c0392b"><strong>警告：data/ 目录能被直接访问，数据库和脚本都可能被下载！</strong>Apache 靠 data/.htaccess 已挡；宝塔 Nginx 请在站点配置 server { } 里加 <code>location ^~ /data/ { deny all; }</code> 后重载（这是 data 的安全默认，不是为脚本单独改的）。</p>';
+    } elseif ($dataStatus === 'safe') {
+        echo '<p class="muted">data/ 直访自检：已挡住（数据库和脚本不能直接下载），不用为脚本改 Nginx。正常播放走订阅签名地址，系统是服务端执行脚本，不走网址。在线升级不覆盖 data/，脚本不会丢；备份选「数据库 + 附件」时脚本随备份一起走。</p>';
+    } else {
+        echo '<p class="muted">data/ 直访自检：暂时测不准。保险起见确认宝塔 Nginx 站点配置里有 <code>location ^~ /data/ { deny all; }</code>（data 的安全默认）；Apache 靠 data/.htaccess 已挡。脚本在 data/ 里，不用再为 proxy-scripts 单独改 Nginx。</p>';
+    }
+    echo '</div>';
     echo '<div class="palette-field"><span class="palette-title">外部脚本时效签名（脚本不在本站时用）</span>';
     echo '<p class="muted">线路打开「脚本签名」后，后台只存脚本基础地址（如 php/itouchtv.php?id=xxx）永不手动改；订阅里是签名 play 地址，播放时系统自动附加 exp+sign（与代理地址共用同一把系统签名密钥、同一有效期）跳脚本。脚本端部署三步：①下载守卫 timed-proxy-guard.php 放到代理脚本同目录；②下载密钥文件模板 timed-proxy-key.php 放同目录，把下面显示的系统签名密钥填进去；③代理脚本最开头加一行 require __DIR__ . \'/timed-proxy-guard.php\';。之后无签名、过期、改 id 等参数一律 403，不生成 CDN 地址。列表模式（?list）同样要签名，守卫里有 timed_proxy_signed_url() 给列表输出的每条地址签名。</p>';
     echo '<p><a class="btn" href="index.php?r=download_guard">下载脚本守卫 timed-proxy-guard.php</a> '
@@ -441,13 +459,13 @@ if ($page === 'backup') {
         echo '<label>保留份数（本地和远程都按此清理，邮箱除外）<input type="number" name="bk_keep" min="1" max="100" value="' . h($bk['bk_keep']) . '"></label>';
         echo '<label>备份内容<select name="bk_content">'
             . '<option value="db"' . ($bk['bk_content'] === 'db' ? ' selected' : '') . '>仅数据库</option>'
-            . '<option value="db_attach"' . ($bk['bk_content'] !== 'db' ? ' selected' : '') . '>数据库 + 附件</option></select></label>';
+            . '<option value="db_attach"' . ($bk['bk_content'] !== 'db' ? ' selected' : '') . '>数据库 + 附件（含文件夹脚本）</option></select></label>';
         echo '<label>备份目标<select name="bk_target" id="bkTarget">';
         foreach (['r2' => 'Cloudflare R2（默认）', 'oss' => '阿里云 OSS', 'cos' => '腾讯云 COS', 'mail' => '邮箱（SMTP 附件）', 'webdav' => 'WebDAV', 'local' => '仅本地'] as $k => $label) {
             echo '<option value="' . $k . '"' . ($bk['bk_target'] === $k ? ' selected' : '') . '>' . $label . '</option>';
         }
         echo '</select></label></div>';
-        echo '<p class="muted">本项目没有上传文件，「数据库 + 附件」目前和仅数据库一样，预留给以后有附件时用。备份包会清除备份密钥、触发令牌和会员订阅 token，恢复后会员订阅地址重新生成、备份配置要重填。</p>';
+        echo '<p class="muted">「数据库 + 附件」会把 data/proxy-scripts/ 里后台上传的 PHP 代理脚本一起打包，恢复时自动放回；只选「仅数据库」则不带脚本。备份包会清除备份密钥、触发令牌和会员订阅 token，恢复后会员订阅地址重新生成、备份配置要重填。</p>';
 
         echo '<div class="bk-section" data-target="r2"><h3>Cloudflare R2</h3><div class="form-grid">'
             . $plain('bk_r2_account_id', 'Account ID') . $plain('bk_r2_bucket', 'Bucket')
@@ -494,7 +512,7 @@ if ($page === 'backup') {
 
     if ($btab === 'now') {
         echo '<section class="card rise"><h2>立即备份</h2>'
-            . '<p class="muted">目标：' . h(bk_target_label($bk['bk_target'])) . ' · 内容：' . ($bk['bk_content'] === 'db' ? '仅数据库' : '数据库 + 附件')
+            . '<p class="muted">目标：' . h(bk_target_label($bk['bk_target'])) . ' · 内容：' . ($bk['bk_content'] === 'db' ? '仅数据库' : '数据库 + 附件（含文件夹脚本）')
             . ' · 保留 ' . (int)$bk['bk_keep'] . ' 份 · 上次：' . h($statusText) . '</p>';
         if ($bk['bk_last_msg'] !== '') echo '<p class="muted">' . h($bk['bk_last_msg']) . '</p>';
         echo '<form method="post">' . csrf_field() . '<input type="hidden" name="a" value="bk_now"><button class="btn btn-primary morph" type="submit">立即备份一次</button></form>'

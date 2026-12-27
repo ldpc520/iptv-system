@@ -498,8 +498,7 @@ function up_is_skip(string $rel): bool
     return $rel === 'config.php' || $rel === '.git'
         || strpos($rel, 'data/') === 0
         || strpos($rel, 'preview/') === 0
-        || (strpos($rel, 'proxy-scripts/') === 0 && $rel !== 'proxy-scripts/index.php'
-            && $rel !== 'proxy-scripts/README.md' && $rel !== 'proxy-scripts/.htaccess')
+        || strpos($rel, 'proxy-scripts/') === 0
         || strpos($rel, '.git/') === 0
         || substr($rel, -12) === '.upgrade-tmp';
 }

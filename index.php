@@ -210,8 +210,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $advice = '';
         if ($folderScript) {
             $advice = $direct['ok']
-                ? '这是 proxy-scripts/ 文件夹脚本，已在服务端执行测试并生成播放地址。订阅里是签名 play 地址，无签名/过期不会执行脚本；脚本本身不用改。'
-                : '这是 proxy-scripts/ 文件夹脚本，执行失败：确认脚本已放进站点 proxy-scripts/ 目录、文件名与线路地址一致，且脚本在服务器上能正常运行。';
+                ? '这是文件夹脚本（data/proxy-scripts/），已在服务端执行测试并生成播放地址。订阅里是签名 play 地址，无签名/过期不会执行脚本；脚本本身不用改。'
+                : '这是文件夹脚本，执行失败：确认脚本已在后台「设置 → 防盗与代理」上传、文件名与线路地址一致，且脚本在服务器上能正常运行。';
         } elseif ($scriptSign) {
             $advice = $direct['ok']
                 ? '这是脚本签名线路，已带时效签名测试，脚本端守卫校验通过。订阅里是签名 play 地址，播放时自动附加 exp+sign 跳脚本，后台只存基础地址不用改。'
@@ -427,6 +427,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 flash('设置已保存');
                 $retTab = in_array($_POST['ret_tab'] ?? 'site', ['site', 'protect', 'member', 'theme'], true) ? $_POST['ret_tab'] : 'site';
                 $back = 'index.php?r=admin&page=settings#' . $retTab; break;
+            case 'script_upload':
+                $back = 'index.php?r=admin&page=settings#protect';
+                $f = $_FILES['script_file'] ?? null;
+                if (!$f || ($f['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK || empty($f['tmp_name']) || !is_uploaded_file($f['tmp_name'])) {
+                    flash('没有收到脚本文件（或文件超过服务器上传上限）', 'err'); break;
+                }
+                $name = clean_script_name((string)($f['name'] ?? ''));
+                if ($name === null) { flash('文件名不合法：只允许字母/数字/._- 开头的 .php 文件（如 itouchtv.php），index.php 为保留名', 'err'); break; }
+                if ((int)($f['size'] ?? 0) > 2 * 1024 * 1024) { flash('脚本文件超过 2MB 上限', 'err'); break; }
+                $head = (string)@file_get_contents($f['tmp_name'], false, null, 0, 4096);
+                if (!str_contains($head, '<?php')) { flash('文件内容不像 PHP 脚本（没找到 <?php）', 'err'); break; }
+                proxy_scripts_ensure();
+                $dest = proxy_scripts_dir() . '/' . $name;
+                if (file_exists($dest) && !isset($_POST['overwrite'])) {
+                    flash("已有同名脚本 $name，要覆盖请勾选「同名覆盖」再上传", 'err'); break;
+                }
+                if (!@move_uploaded_file($f['tmp_name'], $dest)) { flash('保存脚本失败，请检查 data/ 目录写权限', 'err'); break; }
+                @chmod($dest, 0644);
+                flash("脚本 $name 已上传，线路地址填 proxy-scripts/$name?id=频道参数 即可");
+                break;
+            case 'script_delete':
+                $back = 'index.php?r=admin&page=settings#protect';
+                $name = clean_script_name((string)($_POST['name'] ?? ''));
+                if ($name === null || !is_file(proxy_scripts_dir() . '/' . $name)) { flash('脚本不存在', 'err'); break; }
+                @unlink(proxy_scripts_dir() . '/' . $name);
+                flash("脚本 $name 已删除，引用它的线路将无法播放");
+                break;
             case 'rotate_server_secret':
                 set_setting('server_secret', bin2hex(random_bytes(32)));
                 flash('签名密钥已轮换，旧代理播放地址立即全失效，会员重新拉订阅即可恢复');
@@ -594,6 +621,17 @@ if ($r === 'backup_download' && admin()) {
     if (!in_array($name, $valid, true)) { http_response_code(404); exit('备份不存在'); }
     $path = dirname(db_path()) . '/backups/' . $name;
     header('Content-Type: application/zip');
+    header('Content-Disposition: attachment; filename="' . $name . '"');
+    header('Content-Length: ' . filesize($path));
+    readfile($path);
+    exit;
+}
+// 文件夹脚本下载备份（管理员）
+if ($r === 'script_download' && admin()) {
+    $name = clean_script_name((string)($_GET['name'] ?? ''));
+    $path = $name === null ? '' : proxy_scripts_dir() . '/' . $name;
+    if ($name === null || !is_file($path)) { http_response_code(404); exit('脚本不存在'); }
+    header('Content-Type: application/x-httpd-php');
     header('Content-Disposition: attachment; filename="' . $name . '"');
     header('Content-Length: ' . filesize($path));
     readfile($path);

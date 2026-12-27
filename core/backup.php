@@ -515,7 +515,7 @@ function bk_send_mail(array $s, string $zipPath, string $fileName): array
         'Content-Type: multipart/mixed; boundary="' . $boundary . '"',
     ];
     $bodyText = "这是 IPTV 管理系统自动备份，附件为 {$fileName}。\r\n"
-        . "恢复：在后台「数据备份」上传该压缩包恢复；或解压后把 iptv.db 覆盖到站点 data/iptv.db.php，attachments/（如有）覆盖到站点 data/attachments/ 目录。\r\n"
+        . "恢复：在后台「数据备份」上传该压缩包恢复；或解压后把 iptv.db 覆盖到站点 data/iptv.db，attachments/（如有）覆盖到 data/attachments/，proxy-scripts/（如有）覆盖到 data/proxy-scripts/。\r\n"
         . "备份包内的数据库已清除备份密钥、触发令牌与会员订阅 token，恢复后会员订阅地址会重新生成（旧订阅地址失效），请到后台重新填写备份配置。\r\n";
     $mail = implode("\r\n", $headers) . "\r\n\r\n"
         . "--$boundary\r\nContent-Type: text/plain; charset=UTF-8\r\n"
@@ -629,20 +629,26 @@ function bk_make_zip(array $s, string $zipPath): array
                 $zip->addFile($full, 'attachments/' . $rel);
                 $attachCount++;
             }
-            if ($attachCount === 0) $attachNote = '附件：data/attachments/ 为空（本项目暂无上传文件），本次未打包附件。';
-        } else {
-            $attachNote = '附件：data/attachments/ 不存在（本项目暂无上传文件），本次未打包附件。';
+            if ($attachCount === 0) $attachNote = '附件：data/attachments/ 为空，本次未打包附件文件。';
+        }
+        // 文件夹脚本（data/proxy-scripts/*.php）随附件一起备份，恢复时放回原处；
+        // 脚本可能含接口凭据，备份包本身要妥善保管（说明.txt 已警告不要公开分享）
+        if (function_exists('list_proxy_scripts')) {
+            foreach (list_proxy_scripts() as $sc) {
+                $zip->addFile(proxy_scripts_dir() . '/' . $sc['name'], 'proxy-scripts/' . $sc['name']);
+                $attachCount++;
+            }
         }
     }
     $contentLine = ($s['bk_content'] ?? 'db') === 'db_attach'
-        ? '数据库 iptv.db' . ($attachCount > 0 ? " + 附件 attachments/（$attachCount 个文件）" : '')
+        ? '数据库 iptv.db' . ($attachCount > 0 ? " + 附件/文件夹脚本（$attachCount 个文件）" : '')
         : '仅数据库 iptv.db';
     $zip->addFromString('说明.txt',
         'IPTV 管理系统备份 ' . date('Y-m-d H:i:s') . "\r\n"
         . '内容：' . $contentLine . "\r\n"
         . ($attachNote !== '' ? $attachNote . "\r\n" : '')
         . "恢复：在后台「数据备份」上传本压缩包恢复；或手动解压，把 iptv.db 覆盖到站点 data/iptv.db"
-        . ($attachCount > 0 ? '，attachments/ 覆盖到站点 data/attachments/ 目录' : '') . "。\r\n"
+        . ($attachCount > 0 ? '，attachments/ 覆盖到 data/attachments/，proxy-scripts/ 覆盖到 data/proxy-scripts/' : '') . "。\r\n"
         . "注意：备份包内数据库已清除备份密钥、触发令牌、登录失败记录与会员订阅 token，恢复后会员订阅地址会重新生成（旧订阅地址失效），备份配置需在后台「数据备份」重新填写。\r\n"
         . "备份含站点全部数据（含管理员/会员密码哈希、卡密与频道地址），请妥善保管，不要公开分享。\r\n");
     $zip->close();
@@ -885,6 +891,13 @@ function bk_restore_from_zip(string $zipPath): array
                     $dbIndex = $i;
                 } elseif (preg_match('/\.db$/i', $name)) {
                     $dbCandidates[] = $i;
+                } elseif (strpos($name, 'proxy-scripts/') === 0) {
+                    // 文件夹脚本：只收直属 .php（与后台上传同一校验），恢复到 data/proxy-scripts/
+                    $rel = substr($name, strlen('proxy-scripts/'));
+                    if (function_exists('clean_script_name') && clean_script_name($rel) === $rel) {
+                        if ($size > 2 * 1024 * 1024) throw new RuntimeException('脚本文件过大：' . $name);
+                        $attachEntries[] = [$i, 'proxy-scripts/' . $rel];
+                    }
                 } elseif (strpos($name, 'attachments/') === 0) {
                     $rel = substr($name, strlen('attachments/'));
                     if ($rel === '' || basename($rel) === '.gitkeep') continue;
@@ -1005,7 +1018,9 @@ function bk_restore_from_zip(string $zipPath): array
         $attachFail = 0;
         foreach ($attachEntries as list(, $rel)) {
             $src = $stageDir . '/' . $rel;
-            $dest = $dataDir . '/attachments/' . $rel;
+            $dest = strpos($rel, 'proxy-scripts/') === 0
+                ? $dataDir . '/' . $rel
+                : $dataDir . '/attachments/' . $rel;
             $destDir = dirname($dest);
             if (!is_dir($destDir)) @mkdir($destDir, 0775, true);
             if (@rename($src, $dest) || (@copy($src, $dest) && @unlink($src))) $attachMoved++;
@@ -1014,7 +1029,7 @@ function bk_restore_from_zip(string $zipPath): array
         $msg = '恢复成功';
         if ($beforeName !== '') $msg .= '；恢复前的数据库已保存为 data/backups/' . $beforeName;
         if ($regen > 0) $msg .= "；已为 $regen 名会员重新生成订阅地址（旧订阅地址失效）";
-        if ($attachMoved > 0) $msg .= "；已恢复 $attachMoved 个附件文件";
+        if ($attachMoved > 0) $msg .= "；已恢复 $attachMoved 个附件/文件夹脚本文件";
         if ($attachFail > 0) $msg .= "；有 $attachFail 个附件恢复失败，请检查 data/attachments/ 写权限";
         $msg .= '；备份密钥未包含在备份包内，请到「数据备份」重新填写备份配置';
         bk_log('[restore] 成功 ' . $msg);

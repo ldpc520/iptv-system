@@ -1,5 +1,5 @@
 {
-  "version": "1.3.12",
-  "url": "https://img.sdjy.eu.org/iptv-system/iptv-manager-v1.3.12.zip",
-  "notes": "proxy-scripts/ 文件夹脚本：原始 PHP 代理脚本放进文件夹、线路填 proxy-scripts/itouchtv.php?id=xxx 自动签名播放，不用改脚本不用部署守卫；批量导入加整批脚本签名开关。宝塔 Nginx 需加 location ^~ /proxy-scripts/ { deny all; } 禁止直接访问"
+  "version": "1.3.13",
+  "url": "https://img.sdjy.eu.org/iptv-system/iptv-manager-v1.3.13.zip",
+  "notes": "文件夹脚本改到 data/proxy-scripts/：后台「设置 → 防盗与代理」直接上传 PHP 代理脚本，不用登录宝塔、不用为脚本改 Nginx；线路填法不变 proxy-scripts/itouchtv.php?id=xxx，旧根目录脚本自动搬进 data。脚本清单可下载备份/删除，备份选数据库+附件时脚本随备份走"
 }
