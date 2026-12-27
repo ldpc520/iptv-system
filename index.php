@@ -214,17 +214,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'cat_save':
                 $id = (int)($_POST['id'] ?? 0); $name = clean_field($_POST['name'] ?? '', 60);
                 $sort = (int)($_POST['sort'] ?? 0); $en = isset($_POST['enabled']) ? 1 : 0;
-                if ($name === '') { flash('分类名不能为空', 'err'); break; }
+                if ($name === '') { flash('分类名不能为空', 'err'); $back = 'index.php?r=admin&page=categories#add'; break; }
                 $pm = in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? $_POST['protect_mode'] : 'follow';
                 if ($id) ex("UPDATE categories SET name=?,sort=?,enabled=?,protect_mode=? WHERE id=?", [$name, $sort, $en, $pm, $id]);
-                else ex("INSERT INTO categories(name,sort,enabled,protect_mode) VALUES(?,?,?,?)", [$name, $sort, $en, $pm]);
-                flash('分类已保存'); break;
+                else { ex("INSERT INTO categories(name,sort,enabled,protect_mode) VALUES(?,?,?,?)", [$name, $sort, $en, $pm]); $id = (int)db()->lastInsertId(); }
+                flash('分类已保存'); $back = 'index.php?r=admin&page=categories&hl=' . $id . '#list'; break;
             case 'cat_batch_mode':
                 $ids = array_filter(array_map('intval', $_POST['ids'] ?? []));
                 $pm = in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? $_POST['protect_mode'] : 'follow';
                 if (!$ids) { flash('先勾选要批量设置的分类', 'err'); break; }
                 ex("UPDATE categories SET protect_mode=? WHERE id IN (" . implode(',', $ids) . ")", [$pm]);
-                flash('已把 ' . count($ids) . ' 个分类设为「' . protect_mode_label($pm) . '」，类内跟随的频道立即生效'); break;
+                flash('已把 ' . count($ids) . ' 个分类设为「' . protect_mode_label($pm) . '」，类内跟随的频道立即生效');
+                $back = 'index.php?r=admin&page=categories#list'; break;
             case 'cat_toggle':
                 $id = (int)$_POST['id']; $c = q1("SELECT enabled FROM categories WHERE id=?", [$id]);
                 if ($c) ex("UPDATE categories SET enabled=? WHERE id=?", [(int)$c['enabled'] ? 0 : 1, $id]);
@@ -254,7 +255,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'ch_save':
                 $id = (int)($_POST['id'] ?? 0);
                 $name = clean_field($_POST['name'] ?? '', 100);
-                if ($name === '') { flash('频道名必填', 'err'); break; }
+                if ($name === '') { flash('频道名必填', 'err'); $back = 'index.php?r=admin&page=channels#add'; break; }
                 // 线路数组（编辑表单每行一条）；旧表单只传 url 时兼容成一条全网通线路
                 $lineUrls = $_POST['line_url'] ?? null;
                 $linesIn = [];
@@ -262,7 +263,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     foreach ($lineUrls as $i => $u) {
                         $u = clean_field((string)$u, 2000);
                         if ($u === '') continue;
-                        if (!valid_stream_url($u)) { flash('第 ' . ($i + 1) . ' 条线路地址格式不对，要以 http://、https://、rtmp:// 等开头', 'err'); break 2; }
+                        if (!valid_stream_url($u)) { flash('第 ' . ($i + 1) . ' 条线路地址格式不对，要以 http://、https://、rtmp:// 等开头', 'err'); $back = 'index.php?r=admin&page=channels#add'; break 2; }
                         $linesIn[] = [
                             'id' => (int)(($_POST['line_id'] ?? [])[$i] ?? 0),
                             'url' => $u,
@@ -278,7 +279,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 if (!$linesIn) {
                     $url = clean_field($_POST['url'] ?? '', 2000);
-                    if ($url === '' || !valid_stream_url($url)) { flash('至少填一条线路播放地址（http://、https://、rtmp:// 等开头）', 'err'); break; }
+                    if ($url === '' || !valid_stream_url($url)) { flash('至少填一条线路播放地址（http://、https://、rtmp:// 等开头）', 'err'); $back = 'index.php?r=admin&page=channels#add'; break; }
                     $linesIn[] = ['id' => 0, 'url' => $url, 'operator' => '全网通', 'province' => '全国',
                         'protect_mode' => in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? $_POST['protect_mode'] : 'follow',
                         'ua' => clean_field($_POST['ua'] ?? '', 300), 'referer' => clean_field($_POST['referer'] ?? '', 1000),
@@ -311,7 +312,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     flash('保存失败，请重试', 'err'); break;
                 }
                 sync_channel_primary($id);
-                flash('频道已保存（' . count($linesIn) . ' 条线路）'); $back = 'index.php?r=admin&page=channels'; break;
+                flash('频道已保存（' . count($linesIn) . ' 条线路）');
+                $back = 'index.php?r=admin&page=channels&q=' . urlencode($_POST['ret_q'] ?? '') . '&cat=' . urlencode($_POST['ret_cat'] ?? '')
+                    . '&p=' . max(1, (int)($_POST['ret_p'] ?? 1)) . '&hl=' . $id . '#list'; break;
             case 'ch_toggle':
                 $id = (int)$_POST['id']; $c = q1("SELECT enabled FROM channels WHERE id=?", [$id]);
                 if ($c) ex("UPDATE channels SET enabled=? WHERE id=?", [(int)$c['enabled'] ? 0 : 1, $id]);
@@ -368,7 +371,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 db()->commit();
                 flash("导入完成（{$impPr}{$impOp}）：新频道 $newCh 个，合并为线路 $merged 条，跳过 $skipped 行" . ($dup ? "，重复线路跳过 $dup 条" : ''));
-                $back = 'index.php?r=admin&page=channels'; break;
+                $back = 'index.php?r=admin&page=channels#list'; break;
             case 'settings_save':
                 set_setting('site_name', trim($_POST['site_name'] ?? '') ?: APP_NAME);
                 set_setting('global_ua', clean_field($_POST['global_ua'] ?? '', 300));
@@ -386,11 +389,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 set_setting('expire_grace_days', (string)max(0, min(3650, (int)($_POST['expire_grace_days'] ?? 30))));
                 $palette = trim($_POST['theme_palette'] ?? 'turquoise');
                 if (isset(theme_palettes()[$palette])) set_setting('theme_palette', $palette);
-                flash('设置已保存'); break;
+                flash('设置已保存');
+                $retTab = in_array($_POST['ret_tab'] ?? 'site', ['site', 'protect', 'member', 'theme'], true) ? $_POST['ret_tab'] : 'site';
+                $back = 'index.php?r=admin&page=settings#' . $retTab; break;
             case 'rotate_server_secret':
                 set_setting('server_secret', bin2hex(random_bytes(32)));
                 flash('签名密钥已轮换，旧代理播放地址立即全失效，会员重新拉订阅即可恢复');
-                $back = 'index.php?r=admin&page=settings'; break;
+                $back = 'index.php?r=admin&page=settings#protect'; break;
             case 'admin_password':
                 if (!password_verify($_POST['old'] ?? '', $adm['pass_hash'])) { flash('原密码不对', 'err'); break; }
                 if (strlen($_POST['new'] ?? '') < 6) { flash('新密码至少 6 位', 'err'); break; }
@@ -399,19 +404,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'member_create':
                 $u = trim($_POST['username'] ?? ''); $p = $_POST['password'] ?? '';
                 $days = max(0, min(3650, (int)($_POST['days'] ?? 30)));
-                if (!preg_match('/^[A-Za-z0-9_\x{4e00}-\x{9fa5}]{2,20}$/u', $u) || strlen($p) < 6) { flash('用户名 2-20 位，密码至少 6 位', 'err'); break; }
-                if (q1("SELECT id FROM members WHERE username=?", [$u])) { flash('这个用户名已被注册', 'err'); break; }
+                if (!preg_match('/^[A-Za-z0-9_\x{4e00}-\x{9fa5}]{2,20}$/u', $u) || strlen($p) < 6) { flash('用户名 2-20 位，密码至少 6 位', 'err'); $back = 'index.php?r=admin&page=members#add'; break; }
+                if (q1("SELECT id FROM members WHERE username=?", [$u])) { flash('这个用户名已被注册', 'err'); $back = 'index.php?r=admin&page=members#add'; break; }
                 ex("INSERT INTO members(username,pass_hash,token,expire_at,token_rotated_at,created_at,operator,province) VALUES(?,?,?,?,?,?,?,?)",
                    [$u, password_hash($p, PASSWORD_DEFAULT), new_token(), date('Y-m-d H:i:s', time() + $days * 86400), now(), now(),
                     clean_operator($_POST['operator'] ?? '全网通'), clean_province($_POST['province'] ?? '全国')]);
-                flash("会员 $u 已创建，开通 $days 天"); $back = 'index.php?r=admin&page=members'; break;
+                flash("会员 $u 已创建，开通 $days 天"); $back = 'index.php?r=admin&page=members#list'; break;
             case 'fingerprint_query':
                 $_SESSION['fp_result'] = fingerprint_lookup((string)($_POST['text'] ?? ''));
-                $back = 'index.php?r=admin&page=fingerprint'; break;
+                $back = 'index.php?r=admin&page=fingerprint#result'; break;
             case 'member_network':
                 ex("UPDATE members SET operator=?,province=? WHERE id=?",
                    [clean_operator($_POST['operator'] ?? '全网通'), clean_province($_POST['province'] ?? '全国'), (int)$_POST['id']]);
-                flash('会员运营商/省份已保存'); $back = 'index.php?r=admin&page=members'; break;
+                flash('会员运营商/省份已保存'); $back = 'index.php?r=admin&page=members#list'; break;
             case 'member_toggle':
                 $id = (int)$_POST['id']; $m = q1("SELECT status FROM members WHERE id=?", [$id]);
                 if ($m) ex("UPDATE members SET status=? WHERE id=?", [(int)$m['status'] ? 0 : 1, $id]);
@@ -445,13 +450,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 db()->commit();
                 flash("已生成 {$made} 张卡密（每张 {$days} 天，批次 {$batch}）");
-                $back = 'index.php?r=admin&page=cards&batch=' . $batch; break;
+                $back = 'index.php?r=admin&page=cards&batch=' . $batch . '#list'; break;
             case 'card_void':
                 ex("UPDATE cards SET status=2 WHERE id=? AND status=0", [(int)$_POST['id']]); flash('卡密已作废'); break;
             case 'bk_save':
             case 'bk_test':
             case 'bk_now':
-                $back = 'index.php?r=admin&page=backup';
+                $back = 'index.php?r=admin&page=backup&tab=settings';
                 // 立即备份页的按钮不带设置表单时，直接用已保存的设置
                 $bk = isset($_POST['bk_target']) ? bk_apply_form($a !== 'bk_test') : bk_settings();
                 if ($a === 'bk_test') {
@@ -474,7 +479,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'bk_reset_token':
                 set_setting('bk_token', bin2hex(random_bytes(16)));
                 flash('计划任务触发令牌已重置，旧地址立即失效，记得更新宝塔计划任务里的地址');
-                $back = 'index.php?r=admin&page=backup';
+                $back = 'index.php?r=admin&page=backup&tab=settings';
                 break;
             case 'bk_restore_upload':
                 $back = 'index.php?r=admin&page=backup&tab=restore';
@@ -500,22 +505,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $info = up_check_update();
                 up_store_update($info);
                 flash($info ? '发现新版本 v' . $info['version'] . '，点「升级」手动升级' : '已是最新版本 v' . APP_VERSION);
-                $back = 'index.php?r=admin&page=upgrade';
+                $back = 'index.php?r=admin&page=upgrade#remote';
                 break;
             case 'upgrade_remote':
                 [$ok, $msg] = up_remote_upgrade();
                 flash($msg, $ok ? 'ok' : 'err');
-                $back = 'index.php?r=admin&page=upgrade';
+                $back = 'index.php?r=admin&page=upgrade#remote';
                 break;
             case 'upgrade_upload':
                 [$ok, $msg] = up_upload();
                 flash($msg, $ok ? 'ok' : 'err');
-                $back = 'index.php?r=admin&page=upgrade';
+                $back = 'index.php?r=admin&page=upgrade#upload';
                 break;
             case 'upgrade_local':
                 [$ok, $msg] = up_local((string)($_POST['local_file'] ?? ''));
                 flash($msg, $ok ? 'ok' : 'err');
-                $back = 'index.php?r=admin&page=upgrade';
+                $back = 'index.php?r=admin&page=upgrade#local';
                 break;
             default:
                 // 动作值没传到（如旧版形变按钮禁用后 name/value 丢失）时明确报错，不许闪回无提示

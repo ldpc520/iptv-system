@@ -1,5 +1,5 @@
 {
-  "version": "1.3.8",
-  "url": "https://img.sdjy.eu.org/iptv-system/iptv-manager-v1.3.8.zip",
-  "notes": "订阅按会员运营商过滤频道：选全网通的会员不显示单播频道，选运营商的会员显示该运营商单播+全网通频道，空分类不出现；后台会员列表和会员中心显示订阅频道数，导出按运营商与订阅规则一致"
+  "version": "1.3.9",
+  "url": "https://img.sdjy.eu.org/iptv-system/iptv-manager-v1.3.9.zip",
+  "notes": "后台多功能区改 TAB 标签切换：频道/分类/会员/卡密列表与添加分开，设置分站点/防盗/会员过期/主题四区，升级分远程/上传/本地/记录；编辑自动切编辑 TAB，保存回列表高亮，刷新保持当前 TAB"
 }

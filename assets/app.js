@@ -50,7 +50,7 @@
     f.addEventListener('submit', function (e) {
       var confirmText = f.getAttribute('data-confirm');
       if (confirmText && !window.confirm(confirmText)) { e.preventDefault(); return; }
-      var b = f.querySelector('button.morph[type="submit"], button.morph:not([type])');
+      var b = (e.submitter && e.submitter.classList.contains('morph')) ? e.submitter : null;
       if (b && !b.disabled) {
         // 关键：带 name/value 的提交按钮一旦 disabled，浏览器就不会把它的值放进 POST
         // （升级按钮的 a=upgrade_remote 就是这样丢的，点了闪回无提示）。
@@ -312,4 +312,54 @@
   });
   var form = list.closest('form');
   if (form) form.addEventListener('submit', renumber);
+})();
+
+// v1.3.9：后台多功能区 TAB 切换（流体高亮 rect 定位 + hash 记住当前 TAB）
+(function () {
+  document.querySelectorAll('[data-page-tabs]').forEach(function (bar) {
+    var group = bar.dataset.pageTabs;
+    var tabs = Array.prototype.slice.call(bar.querySelectorAll('.tab'));
+    var panels = Array.prototype.slice.call(document.querySelectorAll('[data-tab-group="' + group + '"]'));
+    var glider = bar.querySelector('.glider');
+    function move(el) {
+      if (!glider || !el) return;
+      var cr = bar.getBoundingClientRect(), r = el.getBoundingClientRect();
+      glider.style.width = r.width + 'px';
+      glider.style.height = r.height + 'px';
+      glider.style.transform = 'translate(' + (r.left - cr.left + bar.scrollLeft) + 'px,' + (r.top - cr.top) + 'px)';
+      glider.style.opacity = '1';
+    }
+    function activeTab() { return bar.querySelector('.tab.active'); }
+    function show(key, pushHash) {
+      if (!tabs.some(function (t) { return t.dataset.tab === key; })) key = bar.dataset.defaultTab;
+      tabs.forEach(function (t) { t.classList.toggle('active', t.dataset.tab === key); });
+      panels.forEach(function (p) { p.classList.toggle('on', p.dataset.tabPanel === key); });
+      document.querySelectorAll('[data-tab-field="' + group + '"]').forEach(function (f) { f.value = key; });
+      if (pushHash) history.replaceState(null, '', '#' + key);
+      requestAnimationFrame(function () { move(activeTab()); });
+    }
+    bar.classList.add('has-glider');
+    tabs.forEach(function (t) {
+      t.addEventListener('click', function () { show(t.dataset.tab, true); });
+      t.addEventListener('mouseenter', function () { move(t); bar.classList.toggle('glider-away', t !== activeTab()); });
+      t.addEventListener('focus', function () { move(t); });
+    });
+    bar.addEventListener('mouseleave', function () { move(activeTab()); bar.classList.remove('glider-away'); });
+    bar.addEventListener('scroll', function () { move(activeTab()); });
+    window.addEventListener('resize', function () { move(activeTab()); });
+    document.querySelectorAll('[data-tab-go]').forEach(function (b) {
+      b.addEventListener('click', function (e) {
+        var parts = b.dataset.tabGo.split(':');
+        if (parts[0] !== group) return;
+        e.preventDefault();
+        show(parts[1], true);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
+    var hash = (location.hash || '').replace('#', '');
+    // 编辑状态服务端强制 TAB，不被旧 hash 盖掉；其余刷新按 hash 恢复
+    show(bar.dataset.forceTab ? bar.dataset.defaultTab : (hash || bar.dataset.defaultTab), false);
+  });
+  var hl = document.querySelector('tr.row-hl');
+  if (hl) setTimeout(function () { hl.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 150);
 })();

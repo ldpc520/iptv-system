@@ -1,5 +1,19 @@
 <?php
 // 后台各页（由 index.php 引入，$page 已定版）
+// 通用 TAB（v1.3.9）：一个菜单页多功能区不上下堆叠，点标签只显示当前区。
+// 默认 TAB 由服务端定（编辑时强制编辑 TAB）；URL hash 记住当前 TAB，刷新不跳回。
+function page_tabs(string $group, array $tabs, string $default, bool $force = false): void {
+    echo '<div class="tabs page-tabs" data-page-tabs="' . h($group) . '" data-default-tab="' . h($default) . '"'
+        . ($force ? ' data-force-tab="1"' : '') . ' role="tablist"><span class="glider"></span>';
+    foreach ($tabs as $key => $label) {
+        echo '<button type="button" class="tab' . ($key === $default ? ' active' : '') . '" role="tab" data-tab="' . h($key) . '">' . h($label) . '</button>';
+    }
+    echo '</div>';
+}
+function tab_panel_open(string $group, string $key, string $default): void {
+    echo '<div class="tab-panel' . ($key === $default ? ' on' : '') . '" data-tab-group="' . h($group) . '" data-tab-panel="' . h($key) . '">';
+}
+function tab_panel_close(): void { echo '</div>'; }
 if ($page === 'dashboard') {
     $catN = (int)q1("SELECT COUNT(*) c FROM categories")['c'];
     $chN = (int)q1("SELECT COUNT(*) c FROM channels")['c'];
@@ -37,7 +51,10 @@ if ($page === 'dashboard') {
 
 if ($page === 'categories') {
     $edit = isset($_GET['edit']) ? q1("SELECT * FROM categories WHERE id=?", [(int)$_GET['edit']]) : null;
-    echo '<section class="card rise"><h2>' . ($edit ? '编辑分类' : '添加分类') . '</h2><form method="post" class="form form-inline">' . csrf_field();
+    $ctab = $edit ? 'add' : 'list';
+    page_tabs('categories', ['list' => '分类列表', 'add' => $edit ? '编辑分类：' . $edit['name'] : '添加分类'], $ctab, (bool)$edit);
+    tab_panel_open('categories', 'add', $ctab);
+    echo '<section class="card rise"><h2>' . ($edit ? '编辑分类：' . h($edit['name']) : '添加分类') . '</h2><form method="post" class="form form-inline">' . csrf_field();
     echo '<input type="hidden" name="a" value="cat_save"><input type="hidden" name="id" value="' . (int)($edit['id'] ?? 0) . '">';
     echo '<label>分类名<input name="name" required value="' . h($edit['name'] ?? '') . '" placeholder="如 央视"></label>';
     echo '<label>排序<input type="number" name="sort" value="' . (int)($edit['sort'] ?? 0) . '"></label>';
@@ -51,16 +68,18 @@ if ($page === 'categories') {
     echo '<label class="switch-label">启用<label class="jelly"><input type="checkbox" name="enabled" ' . (!$edit || $edit['enabled'] ? 'checked' : '') . '><span></span></label></label>';
     echo '<button class="btn btn-primary morph" type="submit">保存</button>';
     echo '<p class="muted wide">分类代理模式整类生效，类内频道没单独强制设置的都跟随分类（频道强制设置优先于分类）。运营商单播分类（联通/电信/移动）建议「强制跳转」：订阅是签名地址，打开立即 302 直连，不用等服务器抓列表超时，秒开；公网源分类用轻量代理（跟随全局开保护或强制代理）；组播 udpxy 分类强制跳转或直连。</p>';
-    if ($edit) echo '<a class="btn" href="index.php?r=admin&page=categories">取消编辑</a>';
-    echo '</form></section>';
+    echo '<a class="btn" href="index.php?r=admin&page=categories#list" data-tab-go="categories:list">取消</a>';
+    echo '</form></section>'; tab_panel_close();
     $rows = q("SELECT c.*, COUNT(ch.id) n FROM categories c LEFT JOIN channels ch ON ch.cat_id=c.id GROUP BY c.id ORDER BY c.sort ASC,c.id ASC");
-    echo '<section class="card rise"><h2>全部分类（' . count($rows) . '）</h2>';
+    tab_panel_open('categories', 'list', $ctab);
+    echo '<section class="card rise"><div class="list-head"><h2>全部分类（' . count($rows) . '）</h2>'
+        . '<button class="btn btn-primary" type="button" data-tab-go="categories:add">+ 添加分类</button></div>';
     echo '<form method="post" id="catBatchForm" class="form form-inline filter-form">' . csrf_field() . '<input type="hidden" name="a" value="cat_batch_mode">';
     echo '<label>批量设代理模式<select name="protect_mode"><option value="redirect">强制跳转（单播整类秒开）</option><option value="proxy">强制代理</option><option value="direct">强制直连</option><option value="follow">跟随全局设置</option></select></label>';
     echo '<button class="btn" type="submit">应用到勾选分类</button><span class="muted">勾选下面的分类后点应用，整类立即生效</span></form>';
     echo '<div class="table-wrap"><table><thead><tr><th></th><th>分类名</th><th>频道数</th><th>代理模式</th><th>排序</th><th>启用</th><th>操作</th></tr></thead><tbody>';
     foreach ($rows as $row) {
-        echo '<tr><td><input type="checkbox" form="catBatchForm" name="ids[]" value="' . $row['id'] . '"></td><td>' . h($row['name']) . '</td><td>' . (int)$row['n'] . '</td><td>' . protect_mode_label($row['protect_mode'] ?? 'follow') . '</td><td>' . (int)$row['sort'] . '</td><td>';
+        echo '<tr id="cat-' . $row['id'] . '"' . ((int)($_GET['hl'] ?? 0) === (int)$row['id'] ? ' class="row-hl"' : '') . '><td><input type="checkbox" form="catBatchForm" name="ids[]" value="' . $row['id'] . '"></td><td>' . h($row['name']) . '</td><td>' . (int)$row['n'] . '</td><td>' . protect_mode_label($row['protect_mode'] ?? 'follow') . '</td><td>' . (int)$row['sort'] . '</td><td>';
         echo '<form method="post" class="inline">' . csrf_field() . '<input type="hidden" name="a" value="cat_toggle"><input type="hidden" name="id" value="' . $row['id'] . '"><label class="jelly"><input type="checkbox" ' . ($row['enabled'] ? 'checked' : '') . ' onchange="this.form.submit()"><span></span></label></form></td>';
         echo '<td class="ops"><a class="btn btn-sm" href="index.php?r=admin&page=categories&edit=' . $row['id'] . '">编辑</a>';
         foreach (['up' => '上移', 'down' => '下移'] as $dir => $label) {
@@ -70,14 +89,20 @@ if ($page === 'categories') {
         echo '<form method="post" class="inline" data-confirm="连带删除分类「' . h($row['name']) . '」和其中 ' . (int)$row['n'] . ' 个频道？删了找不回。">' . csrf_field() . '<input type="hidden" name="a" value="cat_delete"><input type="hidden" name="mode" value="delete"><input type="hidden" name="id" value="' . $row['id'] . '"><button class="btn btn-sm btn-danger" type="submit">连频道删</button></form>';
         echo '</td></tr>';
     }
-    echo '</tbody></table></div><p class="muted">停用的分类不会出现在会员订阅里。删分类默认把频道移到未分类，「连频道删」才一起删。代理模式优先级：频道强制设置 &gt; 分类模式 &gt; 全局开关。</p></section>';
+    echo '</tbody></table></div><p class="muted">停用的分类不会出现在会员订阅里。删分类默认把频道移到未分类，「连频道删」才一起删。代理模式优先级：频道强制设置 &gt; 分类模式 &gt; 全局开关。</p></section>'; tab_panel_close();
 }
 
 if ($page === 'channels') {
     $cats = q("SELECT * FROM categories ORDER BY sort ASC,id ASC");
     $edit = isset($_GET['edit']) ? q1("SELECT * FROM channels WHERE id=?", [(int)$_GET['edit']]) : null;
-    echo '<section class="card rise"><h2>' . ($edit ? '编辑频道' : '添加频道') . '</h2><form method="post" class="form form-grid">' . csrf_field();
+    $chtab = $edit ? 'add' : 'list';
+    page_tabs('channels', ['list' => '频道列表', 'add' => $edit ? '编辑频道：' . $edit['name'] : '添加频道'], $chtab, (bool)$edit);
+    echo '<div id="chTestResult" class="test-result hidden"></div>'; // 常驻 TAB 外，列表/编辑里点测试都看得到结果
+    tab_panel_open('channels', 'add', $chtab);
+    echo '<section class="card rise"><h2>' . ($edit ? '编辑频道：' . h($edit['name']) : '添加频道') . '</h2><form method="post" class="form form-grid">' . csrf_field();
     echo '<input type="hidden" name="a" value="ch_save"><input type="hidden" name="id" value="' . (int)($edit['id'] ?? 0) . '">';
+    // 保存后回列表 TAB 并保留搜索/筛选/分页状态
+    echo '<input type="hidden" name="ret_q" value="' . h($_GET['q'] ?? '') . '"><input type="hidden" name="ret_cat" value="' . h($_GET['cat'] ?? '') . '"><input type="hidden" name="ret_p" value="' . (int)($_GET['p'] ?? 1) . '">';
     echo '<label>频道名<input name="name" required value="' . h($edit['name'] ?? '') . '" placeholder="如 CCTV1 综合"></label>';
     echo '<label>分类<select name="cat_id"><option value="0">未分类</option>';
     foreach ($cats as $c) echo '<option value="' . $c['id'] . '"' . ($edit && (int)$edit['cat_id'] === (int)$c['id'] ? ' selected' : '') . '>' . h($c['name']) . '</option>';
@@ -91,7 +116,7 @@ if ($page === 'channels') {
     echo '<div class="wide lines-box"><div class="lines-head"><strong>线路（' . count($editLines) . ' 条）</strong>'
         . '<span class="muted">广东联通用户走广东联通线路，电信/移动同理；没匹配走全网通。单播线路代理模式选「强制跳转」秒开。</span>'
         . '<button class="btn btn-sm" type="button" id="addLineBtn">+ 添加线路</button></div>';
-    echo '<div id="chTestResult" class="test-result hidden"></div><div id="linesList">';
+    echo '<div id="linesList">';
     foreach ($editLines as $li => $ln) {
         echo '<fieldset class="line-row"><legend>线路 ' . ($li + 1) . ' · ' . h(line_tag($ln)) . '</legend>';
         echo '<input type="hidden" name="line_id[]" value="' . (int)$ln['id'] . '">';
@@ -116,8 +141,8 @@ if ($page === 'channels') {
     echo '</div></div>';
     echo '<p class="muted wide">订阅按会员运营商过滤频道：全网通会员只看得到有全网通线路的频道，运营商会员能看到该运营商（同省或全国）单播频道 + 全网通频道，其它运营商/省份的单播频道不显示，分类下频道全被过滤时分类也不出现。可见线路内选线优先级：同省同运营商 &gt; 同运营商全国 &gt; 同省全网通 &gt; 全网通全国。运营商单播线路（联通/电信/移动）只认网内地址，代理模式选「强制跳转」：订阅是签名地址，打开立即 302 让播放器在网内直连，秒开；公网全网通线路想防盗选「强制代理」。线路没强制设置时跟随所在分类，分类也没设才看全局。udpxy 组播地址（/udp/239.x.x.x:端口）是 TS 流没有播放列表，轻量模式自动 302；全代理转发整条流双倍吃带宽。</p>';
     echo '<div><button class="btn btn-primary morph" type="submit">保存频道</button> ';
-    if ($edit) echo '<a class="btn" href="index.php?r=admin&page=channels">取消编辑</a>';
-    echo '</div></form></section>';
+    echo '<a class="btn" href="index.php?r=admin&page=channels#list" data-tab-go="channels:list">取消</a>';
+    echo '</div></form></section>'; tab_panel_close();
 
     $qStr = trim($_GET['q'] ?? ''); $catFilter = $_GET['cat'] ?? '';
     $where = []; $params = [];
@@ -132,7 +157,9 @@ if ($page === 'channels') {
         $ids = implode(',', array_map(fn($r) => (int)$r['id'], $rows));
         foreach (q("SELECT * FROM channel_lines WHERE channel_id IN ($ids) ORDER BY channel_id,sort ASC,id ASC") as $l) $linesByCh[(int)$l['channel_id']][] = $l;
     }
-    echo '<section class="card rise"><h2>频道列表（' . $total . '）</h2>';
+    tab_panel_open('channels', 'list', $chtab);
+    echo '<section class="card rise"><div class="list-head"><h2>频道列表（' . $total . '）</h2>'
+        . '<button class="btn btn-primary" type="button" data-tab-go="channels:add">+ 添加频道</button></div>';
     echo '<form method="get" class="form form-inline filter-form"><input type="hidden" name="r" value="admin"><input type="hidden" name="page" value="channels">';
     echo '<label>搜索<input name="q" value="' . h($qStr) . '" placeholder="频道名"></label><label>分类<select name="cat"><option value="">全部分类</option><option value="0"' . ($catFilter === '0' ? ' selected' : '') . '>未分类</option>';
     foreach ($cats as $c) echo '<option value="' . $c['id'] . '"' . ($catFilter === (string)$c['id'] ? ' selected' : '') . '>' . h($c['name']) . '</option>';
@@ -146,7 +173,7 @@ if ($page === 'channels') {
     echo '<form method="post" data-confirm="批量删除选中的频道？">' . csrf_field() . '<input type="hidden" name="a" value="ch_batch_delete">';
     echo '<div class="table-wrap"><table><thead><tr><th><input type="checkbox" id="checkAll"></th><th>频道名</th><th>分类</th><th>线路</th><th>主线路地址</th><th>保护</th><th>启用</th><th>操作</th></tr></thead><tbody>';
     foreach ($rows as $row) {
-        echo '<tr><td><input type="checkbox" class="row-check" name="ids[]" value="' . $row['id'] . '"></td>';
+        echo '<tr id="ch-' . $row['id'] . '"' . ((int)($_GET['hl'] ?? 0) === (int)$row['id'] ? ' class="row-hl"' : '') . '><td><input type="checkbox" class="row-check" name="ids[]" value="' . $row['id'] . '"></td>';
         echo '<td>' . ($row['logo'] ? '<img class="logo" src="' . h($row['logo']) . '" alt="" onerror="this.remove()"> ' : '') . h($row['name']) . '</td>';
         echo '<td>' . h($row['cat_name'] ?? '未分类') . '</td>';
         $rlines = $linesByCh[(int)$row['id']] ?? [];
@@ -158,7 +185,7 @@ if ($page === 'channels') {
             : protect_mode_label($row['protect_mode']);
         echo '<td>' . $pmLabel . '</td><td>';
         echo '<label class="jelly"><input type="checkbox" ' . ($row['enabled'] ? 'checked' : '') . ' data-toggle-channel="' . $row['id'] . '"><span></span></label></td>';
-        echo '<td class="ops"><a class="btn btn-sm" href="index.php?r=admin&page=channels&edit=' . $row['id'] . '">编辑</a>';
+        echo '<td class="ops"><a class="btn btn-sm" href="index.php?r=admin&page=channels&edit=' . $row['id'] . '&q=' . urlencode($qStr) . '&cat=' . urlencode($catFilter) . '&p=' . $p . '">编辑</a>';
         echo '<button class="btn btn-sm" type="button" data-ch-test="' . $row['id'] . '" data-ch-name="' . h($row['name']) . '" title="从服务器测直连源和代理链路">测试</button>';
         echo '<button class="btn btn-sm btn-danger hold-btn" type="button" data-hold-action="ch_delete" data-hold-id="' . $row['id'] . '" title="长按删除">长按删除</button></td></tr>';
     }
@@ -168,7 +195,7 @@ if ($page === 'channels') {
         for ($i = 1; $i <= $pages; $i++) echo '<a class="btn btn-sm' . ($i === $p ? ' btn-primary' : '') . '" href="index.php?r=admin&page=channels&p=' . $i . '&q=' . urlencode($qStr) . '&cat=' . urlencode($catFilter) . '">' . $i . '</a> ';
         echo '</nav>';
     }
-    echo '</section>';
+    echo '</section>'; tab_panel_close();
     // 隐藏表单：频道开关/长按删除共用
     echo '<form method="post" id="chActionForm" class="hidden">' . csrf_field() . '<input type="hidden" name="a" id="chActionA"><input type="hidden" name="id" id="chActionId"></form>';
 }
@@ -189,6 +216,8 @@ if ($page === 'members') {
     cleanup_expired_members(true); // 打开会员列表先清理过期超保留期的账号
     $qStr = trim($_GET['q'] ?? '');
     $rows = $qStr !== '' ? q("SELECT * FROM members WHERE username LIKE ? ORDER BY id DESC", ['%' . $qStr . '%']) : q("SELECT * FROM members ORDER BY id DESC");
+    page_tabs('members', ['list' => '会员列表', 'add' => '添加会员'], 'list');
+    tab_panel_open('members', 'add', 'list');
     echo '<section class="card rise"><h2>手动添加会员</h2><p class="muted">正常会员靠卡密注册；这里手动加号给熟人或补单用。</p>';
     echo '<form method="post" class="form form-inline">' . csrf_field() . '<input type="hidden" name="a" value="member_create">';
     echo '<label>用户名<input name="username" required placeholder="2-20 位"></label>';
@@ -196,8 +225,10 @@ if ($page === 'members') {
     echo '<label>开通天数<input type="number" name="days" value="30" min="0" max="3650"></label>';
     echo '<label>运营商<select name="operator">' . operator_options('全网通') . '</select></label>';
     echo '<label>省份<select name="province">' . province_options('全国') . '</select></label>';
-    echo '<button class="btn btn-primary morph" type="submit">添加会员</button></form></section>';
-    echo '<section class="card rise"><h2>会员管理（' . count($rows) . '）</h2>';
+    echo '<button class="btn btn-primary morph" type="submit">添加会员</button> <a class="btn" href="index.php?r=admin&page=members#list" data-tab-go="members:list">取消</a></form></section>'; tab_panel_close();
+    tab_panel_open('members', 'list', 'list');
+    echo '<section class="card rise"><div class="list-head"><h2>会员管理（' . count($rows) . '）</h2>'
+        . '<button class="btn btn-primary" type="button" data-tab-go="members:add">+ 添加会员</button></div>';
     echo '<form method="get" class="form form-inline"><input type="hidden" name="r" value="admin"><input type="hidden" name="page" value="members"><label>搜索用户名<input name="q" value="' . h($qStr) . '"></label><button class="btn" type="submit">搜索</button></form>';
     echo '<div class="table-wrap"><table><thead><tr><th>用户名</th><th>宽带</th><th>订阅频道</th><th>到期时间</th><th>状态</th><th>订阅拉取</th><th>24h 拉取</th><th>播放</th><th>24h IP 数</th><th>最后拉取</th><th>操作</th></tr></thead><tbody>';
     $visCache = [];
@@ -223,23 +254,28 @@ if ($page === 'members') {
         echo '<form method="post" class="inline" data-confirm="删除会员「' . h($m['username']) . '」？">' . csrf_field() . '<input type="hidden" name="a" value="member_delete"><input type="hidden" name="id" value="' . $m['id'] . '"><button class="btn btn-sm btn-danger" type="submit">删除</button></form>';
         echo '</td></tr>';
     }
-    echo '</tbody></table></div></section>';
+    echo '</tbody></table></div></section>'; tab_panel_close();
 }
 
 if ($page === 'cards') {
+    page_tabs('cards', ['list' => '卡密列表', 'gen' => '生成卡密'], 'list');
+    tab_panel_open('cards', 'gen', 'list');
     echo '<section class="card rise"><h2>生成卡密</h2><form method="post" class="form form-inline">' . csrf_field() . '<input type="hidden" name="a" value="cards_gen">';
     echo '<label>数量<input type="number" name="count" value="10" min="1" max="1000"></label>';
     echo '<label>每张天数<input type="number" name="days" value="30" min="1"></label>';
     echo '<label>备注/批次说明<input name="note" placeholder="如 闲鱼第一批"></label>';
     echo '<button class="btn btn-primary morph" type="submit">生成</button>';
     echo '<a class="btn" href="index.php?r=export_cards">导出未用卡密</a></form>';
-    echo '<p class="muted">数量填 1 就是单张。卡密格式 XXXX-XXXX-XXXX-XXXX，已去掉易混字符。会员注册时填卡密开通，没有卡密注册不了；续费在会员中心兑换新卡密。</p></section>';
+    echo '<p class="muted">数量填 1 就是单张。卡密格式 XXXX-XXXX-XXXX-XXXX，已去掉易混字符。会员注册时填卡密开通，没有卡密注册不了；续费在会员中心兑换新卡密。</p>'
+        . '<p><a class="btn" href="index.php?r=admin&page=cards#list" data-tab-go="cards:list">取消</a></p></section>'; tab_panel_close();
     $status = $_GET['status'] ?? ''; $batch = $_GET['batch'] ?? '';
     $where = []; $params = [];
     if ($status !== '') { $where[] = 'c.status=?'; $params[] = (int)$status; }
     if ($batch !== '') { $where[] = 'c.batch=?'; $params[] = $batch; }
     $rows = q("SELECT c.*, m.username member_name FROM cards c LEFT JOIN members m ON m.id=c.used_by" . ($where ? ' WHERE ' . implode(' AND ', $where) : '') . " ORDER BY c.id DESC LIMIT 200", $params);
-    echo '<section class="card rise"><h2>卡密列表（' . count($rows) . '）</h2>';
+    tab_panel_open('cards', 'list', 'list');
+    echo '<section class="card rise"><div class="list-head"><h2>卡密列表（' . count($rows) . '）</h2>'
+        . '<button class="btn btn-primary" type="button" data-tab-go="cards:gen">+ 生成卡密</button></div>';
     echo '<form method="get" class="form form-inline"><input type="hidden" name="r" value="admin"><input type="hidden" name="page" value="cards">';
     echo '<label>状态<select name="status"><option value="">全部</option>';
     foreach ([0 => '未用', 1 => '已用', 2 => '作废'] as $k => $label) echo '<option value="' . $k . '"' . ($status === (string)$k ? ' selected' : '') . '>' . $label . '</option>';
@@ -260,7 +296,7 @@ if ($page === 'cards') {
         if ((int)$c['status'] === 0) echo '<button class="btn btn-sm copy-text" type="button" data-text="' . h($c['code']) . '">复制</button><form method="post" class="inline" data-confirm="作废这张卡密？">' . csrf_field() . '<input type="hidden" name="a" value="card_void"><input type="hidden" name="id" value="' . $c['id'] . '"><button class="btn btn-sm btn-danger" type="submit">作废</button></form>';
         echo '</td></tr>';
     }
-    echo '</tbody></table></div></section>';
+    echo '</tbody></table></div></section>'; tab_panel_close();
 }
 
 if ($page === 'settings') {
@@ -270,13 +306,17 @@ if ($page === 'settings') {
         'VLC' => 'VLC/3.0.20 LibVLC/3.0.20',
         '浏览器' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
     ];
-    echo '<section class="card rise"><h2>站点设置</h2><form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="settings_save">';
+    page_tabs('settings', ['site' => '站点与 UA', 'protect' => '防盗与代理', 'member' => '会员过期', 'theme' => '主题配色'], 'site');
+    echo '<section class="card rise"><h2>站点设置</h2><form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="settings_save">'
+        . '<input type="hidden" name="ret_tab" value="site" data-tab-field="settings">';
+    tab_panel_open('settings', 'site', 'site');
     echo '<label>站点名称<input name="site_name" value="' . h(setting('site_name', APP_NAME)) . '"></label>';
     echo '<label>全局 UA（User-Agent）<input name="global_ua" id="globalUa" value="' . h(setting('global_ua')) . '" placeholder="留空则订阅不带 UA"></label>';
     echo '<div class="preset-row"><span class="muted">常用 UA 一键填：</span>';
     foreach ($presets as $label => $ua) echo '<button class="btn btn-sm preset-ua" type="button" data-ua="' . h($ua) . '">' . h($label) . '</button>';
     echo '<button class="btn btn-sm preset-ua" type="button" data-ua="">清空</button></div>';
-    echo '<p class="muted">m3u 订阅会带 #EXTVLCOPT:http-user-agent，txt 订阅首行带 #UA= 注释。频道单独填了 UA 时以频道为准。</p>';
+    echo '<p class="muted">m3u 订阅会带 #EXTVLCOPT:http-user-agent，txt 订阅首行带 #UA= 注释。频道单独填了 UA 时以频道为准。</p>'; tab_panel_close();
+    tab_panel_open('settings', 'protect', 'site');
     echo '<div class="palette-field"><span class="palette-title">防盗设置（默认都不吃带宽）</span>';
     echo '<label>每会员 24 小时 IP 上限（默认 3，0=不限）。家里电视+手机+电脑够用了；订阅地址被转发共享时，超限的新 IP 拉不到订阅，老 IP 不受影响<input type="number" name="max_ips_24h" min="0" max="100" value="' . (int)setting('max_ips_24h', '3') . '"></label>';
     echo '<label>每会员每小时订阅拉取上限（默认 30 次，0=不限）。正常播放器几小时才拉一次；地址外泄被一堆人拉时会撞上限被拒<input type="number" name="sub_pull_limit_1h" min="0" max="10000" value="' . (int)setting('sub_pull_limit_1h', '30') . '"></label>';
@@ -299,10 +339,12 @@ if ($page === 'settings') {
     echo '<p class="muted">签名地址解决的是代理地址被转发长期使用的问题；解决不了单播源云服务器连不上的问题，那个靠频道设「强制直连」。</p>';
     echo '<p class="muted">直连模式下真实源地址就在订阅里，会员把订阅转发出去，别人能看，但 IP 上限和拉取上限会卡住共享，指纹能查出是谁发的。真要连源都不给人看，只能开代理吃带宽，二选一。</p></div>';
     echo '<div class="palette-field"><span class="palette-title">版本检测与速度</span>';
-    echo '<p class="muted">只在首次打开后台或刷新后台时检测一次新版（异步进行，不阻塞页面打开），切换标签页不检测、直接用缓存显示角标；升级页可手动「立即检测」。后台打开慢多半是服务器没开 OPcache：宝塔 → 软件商店 → PHP 设置 → 性能调整/扩展里开启 OPcache 后重启 PHP，页面响应会明显变快。</p></div>';
+    echo '<p class="muted">只在首次打开后台或刷新后台时检测一次新版（异步进行，不阻塞页面打开），切换标签页不检测、直接用缓存显示角标；升级页可手动「立即检测」。后台打开慢多半是服务器没开 OPcache：宝塔 → 软件商店 → PHP 设置 → 性能调整/扩展里开启 OPcache 后重启 PHP，页面响应会明显变快。</p></div>'; tab_panel_close();
+    tab_panel_open('settings', 'member', 'site');
     echo '<div class="palette-field"><span class="palette-title">会员过期处理</span>';
     echo '<label>过期保留天数（默认 30 天）。过期后订阅马上失效、不能重置地址，但账号先保留这段时间，会员登录兑换新卡密就能续费恢复；超过保留天数还没续费，账号自动删除（卡密使用记录保留）。填 0 = 过期就删，会员没有续费机会，慎用<input type="number" name="expire_grace_days" min="0" max="3650" value="' . expire_grace_days() . '"></label>';
-    echo '<p class="muted">自动删除靠有人访问时检查、宝塔计划任务触发地址、打开后台会员列表这三路触发，不用单独挂任务。</p></div>';
+    echo '<p class="muted">自动删除靠有人访问时检查、宝塔计划任务触发地址、打开后台会员列表这三路触发，不用单独挂任务。</p></div>'; tab_panel_close();
+    tab_panel_open('settings', 'theme', 'site');
     echo '<div class="palette-field"><span class="palette-title">主题配色（素雅双色，点选即时预览，保存后全站生效）</span><div class="palette-grid" id="paletteGrid">';
     $curPalette = theme_palette_key();
     foreach (theme_palettes() as $key => $p) {
@@ -316,12 +358,14 @@ if ($page === 'settings') {
         echo '<span class="palette-name">' . $p[0] . ' + ' . $p[1] . ($key === 'turquoise' ? '（默认）' : '') . '</span>';
         echo '<small>' . $p[2] . ' / ' . $p[3] . '</small></label>';
     }
-    echo '</div></div>';
+    echo '</div></div>'; tab_panel_close();
     echo '<button class="btn btn-primary morph" type="submit">保存设置</button></form>';
+    tab_panel_open('settings', 'protect', 'site');
     echo '<form method="post" class="inline-form" data-confirm="轮换签名密钥后，所有已发出的代理播放地址和分片地址立即失效，会员重新拉订阅即可恢复。确定轮换？">' . csrf_field()
         . '<input type="hidden" name="a" value="rotate_server_secret">'
         . '<button class="btn btn-danger" type="submit">轮换签名密钥（旧代理地址立即全失效）</button></form>';
-    echo '<p class="muted">怀疑代理地址被大量转发时轮换一次：旧地址马上全废，会员播放器重新拉订阅拿新地址，不用换订阅 token。</p></section>';
+    echo '<p class="muted">怀疑代理地址被大量转发时轮换一次：旧地址马上全废，会员播放器重新拉订阅拿新地址，不用换订阅 token。</p>'; tab_panel_close();
+    echo '</section>';
 }
 
 if ($page === 'password') {
@@ -483,6 +527,8 @@ if ($page === 'upgrade') {
         echo '<p class="status-bad">服务器 PHP 未开启 zip 扩展，无法在线升级。请在宝塔 PHP 设置里安装 zip 扩展，或手动上传覆盖（别覆盖 data/）。</p>';
     } else {
         echo '<p class="muted">升级只覆盖程序文件，不动 data/ 里的数据库和备份。升级前自动把旧程序备份到 data/backups/，出问题可手动还原。手动确认才升级，不会自动升。</p>';
+        page_tabs('upgrade', ['remote' => '远程升级', 'upload' => '上传升级包', 'local' => '本地文件', 'log' => '升级记录'], 'remote');
+        tab_panel_open('upgrade', 'remote', 'remote');
         echo '<h3>远程升级</h3>';
         if ($updateInfo) {
             echo '<form method="post" data-confirm="确定升级到 v' . h($updateInfo['version']) . '？旧程序会自动备份。">' . csrf_field()
@@ -493,23 +539,36 @@ if ($page === 'upgrade') {
                 . '<input type="hidden" name="a" value="upgrade_check">'
                 . '<button class="btn" type="submit">立即检测新版</button></form>';
         }
+        tab_panel_close(); tab_panel_open('upgrade', 'upload', 'remote');
         echo '<h3>上传升级包</h3><form method="post" enctype="multipart/form-data" class="form" data-confirm="确定用这个压缩包升级？旧程序会自动备份。">' . csrf_field()
             . '<label>新版 zip（根目录含 index.php，或只含一个源码文件夹）<input type="file" name="upgrade_file" accept=".zip,application/zip" required></label>'
             . '<input type="hidden" name="a" value="upgrade_upload"><button class="btn" type="submit">上传并升级</button></form>';
+        tab_panel_close(); tab_panel_open('upgrade', 'local', 'remote');
         echo '<h3>从服务器本地文件升级</h3><p class="muted">浏览器上传被防火墙拦截时用：先用宝塔文件管理把新版 zip 传到站点根目录或 data/，再填文件名。</p>'
             . '<form method="post" class="form form-inline" data-confirm="确定用服务器上的这个压缩包升级？旧程序会自动备份。">' . csrf_field()
             . '<label>zip 文件名<input name="local_file" required placeholder="如 iptv-manager-v1.1.2.zip"></label>'
             . '<input type="hidden" name="a" value="upgrade_local"><button class="btn" type="submit">从本地文件升级</button></form>';
+        tab_panel_close(); tab_panel_open('upgrade', 'log', 'remote');
+        $upLogFile = dirname(db_path()) . '/upgrade.log';
+        $upTail = is_file($upLogFile) ? array_slice(array_filter(array_map('trim', file($upLogFile) ?: [])), -30) : [];
+        echo '<h3>升级记录</h3>';
+        if (!$upTail) echo '<p class="muted">暂无升级记录，升级后日志写入 data/upgrade.log。</p>';
+        else echo '<pre class="log-box">' . h(implode("\n", array_reverse($upTail))) . '</pre>';
+        tab_panel_close();
     }
     echo '</section>';
 }
 
 if ($page === 'fingerprint') {
+    $fpEarly = $_SESSION['fp_result'] ?? null;
+    if ($fpEarly !== null) page_tabs('fingerprint', ['query' => '粘贴比对', 'result' => '比对结果'], 'result', true);
+    if ($fpEarly !== null) tab_panel_open('fingerprint', 'query', 'result');
     echo '<section class="card rise"><h2>泄露溯源</h2>';
     echo '<p class="muted">发现订阅被转发到外面时，把泄露的订阅内容（txt 或 m3u 全文）粘贴进来。系统先看 m3u 里的会员标识行，再按每个会员专属的频道顺序比对，匹配率最高的那个就是泄露源。查到后去会员管理禁用他，或重置他的订阅地址。</p>';
     echo '<form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="fingerprint_query">';
     echo '<label>泄露的订阅内容<textarea name="text" rows="12" required placeholder="把泄露的 txt / m3u 订阅全文粘贴到这里"></textarea></label>';
     echo '<button class="btn btn-primary morph" type="submit">开始比对</button></form></section>';
+    if ($fpEarly !== null) { tab_panel_close(); tab_panel_open('fingerprint', 'result', 'result'); }
     $fp = $_SESSION['fp_result'] ?? null;
     if ($fp !== null) {
         unset($_SESSION['fp_result']);
@@ -531,4 +590,5 @@ if ($page === 'fingerprint') {
         }
         echo '</section>';
     }
+    if ($fpEarly !== null) tab_panel_close();
 }

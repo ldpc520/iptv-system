@@ -215,3 +215,17 @@ input[type=file]{padding:6px 10px}
 .line-ops{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 @media(max-width:820px){.line-row{grid-template-columns:1fr 1fr}.line-row .wide{grid-column:1/-1}}
 .form-grid .lines-box{grid-column:1/-1}
+
+/* v1.3.9 后台多功能区 TAB 切换 */
+.page-tabs{max-width:720px;margin:0 0 16px;background:#fff;border:1px solid var(--line);overflow-x:auto;scrollbar-width:none}
+.page-tabs::-webkit-scrollbar{display:none}
+.page-tabs .tab{flex:1 0 auto;padding:8px 16px;white-space:nowrap;background:none;border:0;font:inherit;cursor:pointer}
+.page-tabs .tab:hover,.page-tabs .tab:focus-visible{color:var(--accent-dark)}
+.page-tabs.has-glider .tab.active{color:var(--accent-dark)}
+.page-tabs.has-glider.glider-away .tab.active{color:var(--muted)}
+.tab-panel{display:none}
+.tab-panel.on{display:block;animation:authIn .3s ease both}
+.list-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.list-head h2{margin:0;flex:1}
+tr.row-hl td{background:color-mix(in srgb,var(--accent) 16%,#fff);transition:background 1.2s}
+@media(max-width:820px){.page-tabs{max-width:none}.page-tabs .tab{padding:8px 12px;font-size:13px}}
