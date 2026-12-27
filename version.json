@@ -1,5 +1,5 @@
 {
-  "version": "1.3.0",
+  "version": "1.3.1",
   "url": "https://gh-proxy.com/https://github.com/ldpc520/iptv-system/archive/refs/heads/main.zip",
-  "notes": "注册必须使用卡密、会员中心只保留订阅地址和重置；源地址保护代理改默认关（不吃带宽），防盗改走 IP 上限默认3、拉取频率限制、泄露指纹溯源、token 自动轮换可选"
+  "notes": "会员中心恢复卡密兑换续费（未过期顺延、过期宽限期内兑换恢复）；过期订阅失效且禁止重置地址；过期保留天数默认30天可调，超期未续费账号自动删除（卡密记录保留）"
 }

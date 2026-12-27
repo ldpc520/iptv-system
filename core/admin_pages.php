@@ -124,6 +124,7 @@ if ($page === 'import') {
 }
 
 if ($page === 'members') {
+    cleanup_expired_members(true); // 打开会员列表先清理过期超保留期的账号
     $qStr = trim($_GET['q'] ?? '');
     $rows = $qStr !== '' ? q("SELECT * FROM members WHERE username LIKE ? ORDER BY id DESC", ['%' . $qStr . '%']) : q("SELECT * FROM members ORDER BY id DESC");
     echo '<section class="card rise"><h2>手动添加会员</h2><p class="muted">正常会员靠卡密注册；这里手动加号给熟人或补单用。</p>';
@@ -137,7 +138,9 @@ if ($page === 'members') {
     echo '<div class="table-wrap"><table><thead><tr><th>用户名</th><th>到期时间</th><th>状态</th><th>订阅拉取</th><th>24h 拉取</th><th>播放</th><th>24h IP 数</th><th>最后拉取</th><th>操作</th></tr></thead><tbody>';
     foreach ($rows as $m) {
         $valid = member_valid($m);
-        echo '<tr><td>' . h($m['username']) . '</td><td>' . h($m['expire_at'] ?? '未开通') . ($valid ? '（剩 ' . days_left($m) . ' 天）' : '') . '</td>';
+        $delAt = member_delete_at($m);
+        $delNote = $delAt ? '（' . max(0, (int)ceil(($delAt - time()) / 86400)) . ' 天后自动删除）' : '';
+        echo '<tr><td>' . h($m['username']) . '</td><td>' . h($m['expire_at'] ?? '未开通') . ($valid ? '（剩 ' . days_left($m) . ' 天）' : $delNote) . '</td>';
         echo '<td>' . ((int)$m['status'] !== 1 ? '<span class="status-bad">已禁用</span>' : ($valid ? '<span class="status-ok">有效</span>' : '<span class="status-bad">已到期</span>')) . '</td>';
         echo '<td>' . (int)$m['sub_count'] . ' 次</td>';
         $pull24 = member_pull_count_24h((int)$m['id']); $pullLim = (int)setting('sub_pull_limit_1h', '30');
@@ -162,23 +165,30 @@ if ($page === 'cards') {
     echo '<label>备注/批次说明<input name="note" placeholder="如 闲鱼第一批"></label>';
     echo '<button class="btn btn-primary morph" type="submit">生成</button>';
     echo '<a class="btn" href="index.php?r=export_cards">导出未用卡密</a></form>';
-    echo '<p class="muted">数量填 1 就是单张。卡密格式 XXXX-XXXX-XXXX-XXXX，已去掉易混字符。会员注册时填卡密开通，没有卡密注册不了。</p></section>';
+    echo '<p class="muted">数量填 1 就是单张。卡密格式 XXXX-XXXX-XXXX-XXXX，已去掉易混字符。会员注册时填卡密开通，没有卡密注册不了；续费在会员中心兑换新卡密。</p></section>';
     $status = $_GET['status'] ?? ''; $batch = $_GET['batch'] ?? '';
     $where = []; $params = [];
     if ($status !== '') { $where[] = 'c.status=?'; $params[] = (int)$status; }
     if ($batch !== '') { $where[] = 'c.batch=?'; $params[] = $batch; }
-    $rows = q("SELECT c.*, m.username used_name FROM cards c LEFT JOIN members m ON m.id=c.used_by" . ($where ? ' WHERE ' . implode(' AND ', $where) : '') . " ORDER BY c.id DESC LIMIT 200", $params);
+    $rows = q("SELECT c.*, m.username member_name FROM cards c LEFT JOIN members m ON m.id=c.used_by" . ($where ? ' WHERE ' . implode(' AND ', $where) : '') . " ORDER BY c.id DESC LIMIT 200", $params);
     echo '<section class="card rise"><h2>卡密列表（' . count($rows) . '）</h2>';
     echo '<form method="get" class="form form-inline"><input type="hidden" name="r" value="admin"><input type="hidden" name="page" value="cards">';
     echo '<label>状态<select name="status"><option value="">全部</option>';
     foreach ([0 => '未用', 1 => '已用', 2 => '作废'] as $k => $label) echo '<option value="' . $k . '"' . ($status === (string)$k ? ' selected' : '') . '>' . $label . '</option>';
     echo '</select></label><label>批次<input name="batch" value="' . h($batch) . '" placeholder="批次号"></label><button class="btn" type="submit">筛选</button></form>';
-    echo '<div class="table-wrap"><table><thead><tr><th>卡密</th><th>天数</th><th>状态</th><th>批次/备注</th><th>使用者</th><th>注册使用时间</th><th>操作</th></tr></thead><tbody>';
+    echo '<div class="table-wrap"><table><thead><tr><th>卡密</th><th>天数</th><th>状态</th><th>批次/备注</th><th>使用者</th><th>使用时间</th><th>操作</th></tr></thead><tbody>';
     foreach ($rows as $c) {
         $st = [0 => '<span class="status-ok">未用</span>', 1 => '<span class="muted">已用</span>', 2 => '<span class="status-bad">作废</span>'][(int)$c['status']];
         echo '<tr><td class="mono">' . h($c['code']) . '</td><td>' . (int)$c['days'] . '</td><td>' . $st . '</td>';
         echo '<td>' . h($c['batch']) . ($c['note'] ? '<br><span class="muted">' . h($c['note']) . '</span>' : '') . '</td>';
-        echo '<td>' . h($c['used_name'] ?? '-') . '</td><td>' . h($c['used_at'] ?? '-') . '</td><td class="ops">';
+        // 使用者优先显示现存会员名；会员已删除时显示快照名并标注，审计不断
+        $usedLabel = '-';
+        if (!empty($c['member_name'])) $usedLabel = $c['member_name'];
+        elseif (!empty($c['used_by']) || trim((string)($c['used_name'] ?? '')) !== '') {
+            $snap = trim((string)($c['used_name'] ?? ''));
+            $usedLabel = ($snap !== '' ? $snap : '会员#' . (int)$c['used_by']) . '（已删除）';
+        }
+        echo '<td>' . h($usedLabel) . '</td><td>' . h($c['used_at'] ?? '-') . '</td><td class="ops">';
         if ((int)$c['status'] === 0) echo '<button class="btn btn-sm copy-text" type="button" data-text="' . h($c['code']) . '">复制</button><form method="post" class="inline" data-confirm="作废这张卡密？">' . csrf_field() . '<input type="hidden" name="a" value="card_void"><input type="hidden" name="id" value="' . $c['id'] . '"><button class="btn btn-sm btn-danger" type="submit">作废</button></form>';
         echo '</td></tr>';
     }
@@ -207,6 +217,9 @@ if ($page === 'settings') {
     echo '<label class="switch-label">源地址保护代理（默认关，吃带宽）：订阅里每条频道换成本站代理地址，真实源不下发、过期播放立刻失效。代价是每个观众的播放流量都走你的服务器转发，观众越多带宽吃得越多，不划算一般别开<label class="jelly"><input type="checkbox" name="source_protect" ' . (setting('source_protect', '0') === '1' ? 'checked' : '') . '><span></span></label></label>';
     echo '<label class="switch-label">允许内网源（只对上面的代理生效；自家 udpxy 等 192.168 源才开，关着可防导入的恶意源把服务器当内网跳板）<label class="jelly"><input type="checkbox" name="allow_lan_source" ' . (setting('allow_lan_source', '0') === '1' ? 'checked' : '') . '><span></span></label></label>';
     echo '<p class="muted">直连模式下真实源地址就在订阅里，会员把订阅转发出去，别人能看，但 IP 上限和拉取上限会卡住共享，指纹能查出是谁发的。真要连源都不给人看，只能开代理吃带宽，二选一。</p></div>';
+    echo '<div class="palette-field"><span class="palette-title">会员过期处理</span>';
+    echo '<label>过期保留天数（默认 30 天）。过期后订阅马上失效、不能重置地址，但账号先保留这段时间，会员登录兑换新卡密就能续费恢复；超过保留天数还没续费，账号自动删除（卡密使用记录保留）。填 0 = 过期就删，会员没有续费机会，慎用<input type="number" name="expire_grace_days" min="0" max="3650" value="' . expire_grace_days() . '"></label>';
+    echo '<p class="muted">自动删除靠有人访问时检查、宝塔计划任务触发地址、打开后台会员列表这三路触发，不用单独挂任务。</p></div>';
     echo '<div class="palette-field"><span class="palette-title">主题配色（素雅双色，点选即时预览，保存后全站生效）</span><div class="palette-grid" id="paletteGrid">';
     $curPalette = theme_palette_key();
     foreach (theme_palettes() as $key => $p) {

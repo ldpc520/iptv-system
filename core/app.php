@@ -1,8 +1,8 @@
 <?php
-// IPTV 管理系统 v1.3.0 核心：数据库、会话、工具函数
+// IPTV 管理系统 v1.3.1 核心：数据库、会话、工具函数
 declare(strict_types=1);
 date_default_timezone_set('Asia/Shanghai');
-define('APP_VERSION', '1.3.0');
+define('APP_VERSION', '1.3.1');
 define('APP_AUTHOR', '风语轮迹');
 define('APP_NAME', 'IPTV 管理系统');
 
@@ -62,6 +62,12 @@ function db(): PDO {
     if (!in_array('last_play_at', $cols, true)) $pdo->exec("ALTER TABLE members ADD COLUMN last_play_at TEXT");
     if (!in_array('last_play_ip', $cols, true)) $pdo->exec("ALTER TABLE members ADD COLUMN last_play_ip TEXT");
     if (!in_array('token_rotated_at', $cols, true)) $pdo->exec("ALTER TABLE members ADD COLUMN token_rotated_at TEXT");
+    // 卡密使用者用户名快照：会员过期被自动删除后，卡密记录仍能看出是谁用的，不丢审计
+    $cols = array_column($pdo->query("PRAGMA table_info(cards)")->fetchAll(), 'name');
+    if (!in_array('used_name', $cols, true)) {
+        $pdo->exec("ALTER TABLE cards ADD COLUMN used_name TEXT NOT NULL DEFAULT ''");
+        $pdo->exec("UPDATE cards SET used_name=COALESCE((SELECT username FROM members WHERE members.id=cards.used_by),'') WHERE used_by IS NOT NULL");
+    }
     // v1.3.0 一次性迁移：代理默认关（不吃带宽）、IP 上限默认 3。老版本存过旧默认的切到新默认，
     // 管理员之后在设置里改的以改的为准（标志位保证只迁一次）。
     $flag = $pdo->query("SELECT v FROM settings WHERE k='v130_defaults'")->fetch();
@@ -239,6 +245,42 @@ function member(): ?array { session_boot(); $id = $_SESSION['member_id'] ?? 0; r
 function new_token(): string { return bin2hex(random_bytes(16)); } // 32 位十六进制
 function member_valid(array $m): bool { return (int)$m['status'] === 1 && $m['expire_at'] && strtotime($m['expire_at']) > time(); }
 function days_left(array $m): int { if (!$m['expire_at']) return 0; return max(0, (int)ceil((strtotime($m['expire_at']) - time()) / 86400)); }
+function member_expired(array $m): bool { return !$m['expire_at'] || strtotime($m['expire_at']) <= time(); }
+// 过期保留天数（宽限期）：默认 30 天。过期后这段时间里还能登录兑换续费；
+// 超过还没续费，账号自动删除。设 0 = 过期即删（下次清理触发时），会员就没有续费机会，慎用。
+function expire_grace_days(): int { return max(0, min(3650, (int)setting('expire_grace_days', '30'))); }
+// 过期会员的自动删除时间（未过期或未开通返回 null）
+function member_delete_at(array $m): ?int {
+    if (!$m['expire_at'] || strtotime($m['expire_at']) > time()) return null;
+    return strtotime($m['expire_at']) + expire_grace_days() * 86400;
+}
+// 自动删除过期超过宽限期的会员：账号、订阅 token、拉取/播放记录一并清掉；
+// 卡密记录保留（used_name 快照还在，能看出是谁用的）。管理员在 admins 表，永不受影响。
+// 触发：有人访问时伪定时（每小时最多跑一次）、宝塔计划任务触发地址、后台会员列表打开时。
+function cleanup_expired_members(bool $force = false): int {
+    if (!$force) {
+        $last = (int)setting('member_cleanup_at', '0');
+        if (time() - $last < 3600) return 0;
+    }
+    set_setting('member_cleanup_at', (string)time());
+    $cutoff = date('Y-m-d H:i:s', time() - expire_grace_days() * 86400);
+    $rows = q("SELECT id FROM members WHERE expire_at IS NOT NULL AND expire_at <= ?", [$cutoff]);
+    if (!$rows) return 0;
+    $pdo = db();
+    $pdo->exec('BEGIN IMMEDIATE');
+    try {
+        foreach ($rows as $r) {
+            ex("DELETE FROM sub_logs WHERE member_id=?", [$r['id']]);
+            ex("DELETE FROM play_logs WHERE member_id=?", [$r['id']]);
+            ex("DELETE FROM members WHERE id=?", [$r['id']]);
+        }
+        $pdo->exec('COMMIT');
+    } catch (Throwable $e) {
+        try { $pdo->exec('ROLLBACK'); } catch (Throwable $ignored) {}
+        return 0;
+    }
+    return count($rows);
+}
 
 function gen_card_code(): string {
     $chars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // 去掉易混的 I L O 0 1

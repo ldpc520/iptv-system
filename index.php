@@ -17,14 +17,19 @@ if ($r === 'backup_cron') {
     if (($bk['bk_token'] ?? '') === '' || !hash_equals($bk['bk_token'], $token)) {
         http_response_code(403); exit("令牌不对，拒绝执行\n");
     }
-    if (($bk['bk_enabled'] ?? '0') !== '1') exit("定时备份未启用\n");
-    if (!bk_due($bk) && empty($_GET['force'])) exit("未到备份时间，下次 " . date('Y-m-d H:i:s', bk_next_time($bk) ?? time()) . "\n");
+    // 计划任务顺带清理过期超宽限期的会员（备份没启用也照样清）
+    $deleted = cleanup_expired_members(true);
+    $cleanMsg = $deleted ? "已自动删除 $deleted 个过期超保留期的会员\n" : '';
+    if (($bk['bk_enabled'] ?? '0') !== '1') exit($cleanMsg . "定时备份未启用\n");
+    if (!bk_due($bk) && empty($_GET['force'])) exit($cleanMsg . "未到备份时间，下次 " . date('Y-m-d H:i:s', bk_next_time($bk) ?? time()) . "\n");
     [$ok, $msg] = bk_run('cron', $bk);
-    echo ($ok ? '备份成功：' : '备份失败：') . $msg . "\n";
+    echo $cleanMsg . ($ok ? '备份成功：' : '备份失败：') . $msg . "\n";
     exit;
 }
 // 伪定时：有人访问时到期自动备份（响应后执行，不拖慢访问）
 bk_maybe_run();
+// 伪定时：清理过期超过保留天数的会员（每小时最多跑一次）
+cleanup_expired_members();
 
 // ---------- 动作处理（POST） ----------
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -80,8 +85,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ex("INSERT INTO members(username,pass_hash,token,expire_at,token_rotated_at,created_at) VALUES(?,?,?,?,?,?)",
                [$u, password_hash($p, PASSWORD_DEFAULT), new_token(), $expire, now(), now()]);
             $mid = (int)$pdo->lastInsertId();
-            $st = $pdo->prepare("UPDATE cards SET status=1, used_by=?, used_at=? WHERE id=? AND status=0");
-            $st->execute([$mid, now(), $card['id']]);
+            $st = $pdo->prepare("UPDATE cards SET status=1, used_by=?, used_name=?, used_at=? WHERE id=? AND status=0");
+            $st->execute([$mid, $u, now(), $card['id']]);
             if ($st->rowCount() !== 1) { $pdo->exec('ROLLBACK'); $fail('这张卡密已经用过了'); }
             $pdo->exec('COMMIT');
         } catch (Throwable $e) {
@@ -94,13 +99,52 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     if ($a === 'logout') { unset($_SESSION['admin_id'], $_SESSION['member_id']); redirect('index.php?r=login'); }
 
-    // 会员动作：只有重置订阅地址。卡密兑换、改密码已停用（续费靠新卡密重新注册或管理员加天数）
+    // 会员动作：查看订阅地址、重置订阅地址、卡密兑换续费。其余不开放（无改密码）
     $me = member();
-    if ($me && in_array($a, ['redeem', 'member_password'], true)) {
-        flash('该功能已停用。续费请购买新卡密重新注册，或联系管理员加天数', 'err');
+    if ($me && $a === 'member_password') {
+        flash('该功能未开放。忘了密码请联系管理员处理', 'err');
+        redirect('index.php?r=member');
+    }
+    if ($me && $a === 'redeem') {
+        // 卡密兑换续费：未过期从当前到期顺延；已过期（宽限期内）从兑换当天起算，订阅恢复
+        if (rate_limited('redeem:' . client_ip(), 10, 3600, false)) {
+            flash('兑换尝试太频繁，1 小时后再试', 'err'); redirect('index.php?r=member');
+        }
+        $code = strtoupper(trim($_POST['code'] ?? ''));
+        $fail = function (string $msg) {
+            rate_limited('redeem:' . client_ip(), 10, 3600);
+            flash($msg, 'err'); redirect('index.php?r=member');
+        };
+        if ($code === '') $fail('请填写卡密');
+        $pdo = db();
+        $pdo->exec('BEGIN IMMEDIATE');
+        try {
+            $fresh = q1("SELECT * FROM members WHERE id=?", [$me['id']]);
+            if (!$fresh) { $pdo->exec('ROLLBACK'); redirect('index.php?r=login'); }
+            $card = q1("SELECT * FROM cards WHERE code=?", [$code]);
+            if (!$card || (int)$card['status'] !== 0) {
+                $pdo->exec('ROLLBACK');
+                $fail(!$card ? '卡密不存在，检查一下有没有输错' : ((int)$card['status'] === 1 ? '这张卡密已经用过了' : '这张卡密已作废'));
+            }
+            $base = ($fresh['expire_at'] && strtotime($fresh['expire_at']) > time()) ? strtotime($fresh['expire_at']) : time();
+            $expire = date('Y-m-d H:i:s', $base + (int)$card['days'] * 86400);
+            $st = $pdo->prepare("UPDATE cards SET status=1, used_by=?, used_name=?, used_at=? WHERE id=? AND status=0");
+            $st->execute([$me['id'], $fresh['username'], now(), $card['id']]);
+            if ($st->rowCount() !== 1) { $pdo->exec('ROLLBACK'); $fail('这张卡密已经用过了'); }
+            ex("UPDATE members SET expire_at=? WHERE id=?", [$expire, $me['id']]);
+            $pdo->exec('COMMIT');
+        } catch (Throwable $e) {
+            try { $pdo->exec('ROLLBACK'); } catch (Throwable $ignored) {}
+            $fail('兑换失败，请重试');
+        }
+        flash('兑换成功，续费 ' . (int)$card['days'] . ' 天，到期时间 ' . $expire . '，订阅已恢复');
         redirect('index.php?r=member');
     }
     if ($me && $a === 'reset_my_token') {
+        if (member_expired($me)) {
+            flash('会员已过期，订阅地址已失效，不能重置。请先在下方兑换卡密续费，恢复后再重置', 'err');
+            redirect('index.php?r=member');
+        }
         ex("UPDATE members SET token=?, token_rotated_at=? WHERE id=?", [new_token(), now(), $me['id']]);
         flash('订阅地址已重置，旧地址立即失效，请重新复制新地址到播放器');
         redirect('index.php?r=member');
@@ -190,6 +234,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 set_setting('sub_pull_limit_1h', (string)max(0, min(10000, (int)($_POST['sub_pull_limit_1h'] ?? 30))));
                 set_setting('token_rotate_days', (string)max(0, min(365, (int)($_POST['token_rotate_days'] ?? 0))));
                 set_setting('fingerprint', isset($_POST['fingerprint']) ? '1' : '0');
+                set_setting('expire_grace_days', (string)max(0, min(3650, (int)($_POST['expire_grace_days'] ?? 30))));
                 $palette = trim($_POST['theme_palette'] ?? 'turquoise');
                 if (isset(theme_palettes()[$palette])) set_setting('theme_palette', $palette);
                 flash('设置已保存'); break;
@@ -225,7 +270,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ex("UPDATE members SET token=?, token_rotated_at=? WHERE id=?", [new_token(), now(), (int)$_POST['id']]);
                 flash('该会员订阅地址已重置，旧地址失效'); break;
             case 'member_delete':
-                ex("DELETE FROM members WHERE id=?", [(int)$_POST['id']]); flash('会员已删除'); break;
+                ex("DELETE FROM sub_logs WHERE member_id=?", [(int)$_POST['id']]);
+                ex("DELETE FROM play_logs WHERE member_id=?", [(int)$_POST['id']]);
+                ex("DELETE FROM members WHERE id=?", [(int)$_POST['id']]); flash('会员已删除（卡密使用记录保留）'); break;
             case 'cards_gen':
                 $count = max(1, min(1000, (int)($_POST['count'] ?? 1)));
                 $days = max(1, min(3650, (int)($_POST['days'] ?? 30)));
@@ -461,18 +508,35 @@ if ($r === 'member') {
     $valid = member_valid($me);
     echo '<div class="member-wrap"><header class="member-head rise"><div><h1>' . h($siteName) . '</h1><p class="muted">会员中心 · ' . h($me['username']) . '</p></div>';
     echo '<form method="post">' . csrf_field() . '<input type="hidden" name="a" value="logout"><button class="btn" type="submit">退出</button></form></header>';
+    $expired = member_expired($me);
     echo '<section class="card rise"><h2>会员状态</h2>';
     if ((int)$me['status'] !== 1) echo '<p class="status-bad">账号已被禁用，订阅暂停</p>';
     elseif ($valid) echo '<p class="status-ok">有效 · 到期 ' . h($me['expire_at']) . ' · 剩余 ' . days_left($me) . ' 天</p>';
-    else echo '<p class="status-bad">已到期' . ($me['expire_at'] ? '（' . h($me['expire_at']) . '）' : '') . '。续费请购买新卡密重新注册，或联系管理员加天数。</p>';
+    else {
+        $delAt = member_delete_at($me);
+        $delDays = $delAt ? max(0, (int)ceil(($delAt - time()) / 86400)) : 0;
+        echo '<p class="status-bad">已过期' . ($me['expire_at'] ? '（到期 ' . h($me['expire_at']) . '）' : '') . '，订阅地址已失效。'
+            . ($delDays > 0 ? $delDays . ' 天后账号自动删除，请尽快在下方兑换卡密续费。' : '账号即将自动删除，请立即兑换卡密续费。') . '</p>';
+    }
     echo '<p class="muted">订阅拉取 ' . (int)$me['sub_count'] . ' 次' . ($me['last_sub_at'] ? ' · 最后拉取 ' . h($me['last_sub_at']) . '（' . h($me['last_sub_ip']) . '）' : '') . '</p></section>';
-    echo '<section class="card rise"><h2>我的订阅地址</h2><p class="muted">把地址填到播放器的订阅/直播源里。地址带你的专属 token，不要发给别人。</p>';
+    echo '<section class="card rise"><h2>我的订阅地址' . ($expired ? '（已失效）' : '') . '</h2><p class="muted">把地址填到播放器的订阅/直播源里。地址带你的专属 token，不要发给别人。'
+        . ($expired ? '当前已过期，地址拉不到频道，兑换续费后自动恢复，不用换地址。' : '') . '</p>';
     foreach (['m3u', 'txt'] as $t) {
         $u = sub_url($me['token'], $t);
-        echo '<label class="sub-label">' . strtoupper($t) . ' 订阅</label><div class="copy-row"><input readonly value="' . h($u) . '" id="sub-' . $t . '"><button class="btn copy-btn" data-copy="sub-' . $t . '" type="button">复制</button></div>';
+        echo '<label class="sub-label">' . strtoupper($t) . ' 订阅' . ($expired ? ' · 已失效' : '') . '</label><div class="copy-row"><input readonly value="' . h($u) . '" id="sub-' . $t . '"><button class="btn copy-btn" data-copy="sub-' . $t . '" type="button">复制</button></div>';
     }
-    echo '<form method="post" class="inline-form" data-confirm="重置后旧订阅地址立即失效，播放器里要换新地址。确定重置？">' . csrf_field() . '<input type="hidden" name="a" value="reset_my_token"><button class="btn btn-danger" type="submit">重置订阅地址</button></form></section>';
-    echo '<p class="muted">续费：购买新卡密重新注册一个账号，或联系管理员给当前账号加天数。</p>';
+    if ($expired) {
+        echo '<p><button class="btn btn-danger" type="button" disabled title="过期不能重置">重置订阅地址（已过期，不能重置）</button></p>';
+        echo '<p class="muted">先兑换卡密续费，恢复有效后才能重置订阅地址。</p>';
+    } else {
+        echo '<form method="post" class="inline-form" data-confirm="重置后旧订阅地址立即失效，播放器里要换新地址。确定重置？">' . csrf_field() . '<input type="hidden" name="a" value="reset_my_token"><button class="btn btn-danger" type="submit">重置订阅地址</button></form>';
+    }
+    echo '</section>';
+    echo '<section class="card rise"><h2>卡密兑换续费</h2><p class="muted">填新卡密兑换：未过期从当前到期时间往后顺延；已过期从兑换当天起算，订阅马上恢复。'
+        . ((int)$me['status'] !== 1 ? '注意：账号已被禁用，兑换只加天数，不会解除禁用。' : '') . '</p>';
+    echo '<form method="post" class="form form-inline">' . csrf_field() . '<input type="hidden" name="a" value="redeem">';
+    echo '<label>卡密<input name="code" required autocomplete="off" placeholder="XXXX-XXXX-XXXX-XXXX"></label>';
+    echo '<button class="btn btn-primary morph" type="submit">兑换续费</button></form></section>';
     echo '<p class="foot">v' . APP_VERSION . ' · 开发者 ' . APP_AUTHOR . '</p></div>';
     layout_foot(); exit;
 }

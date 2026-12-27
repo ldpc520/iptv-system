@@ -20,7 +20,7 @@ if (!$m) {
 if ((int)$m['status'] !== 1) { http_response_code(403); exit("账号已被禁用，订阅暂停。如有疑问请联系管理员。\n"); }
 if (!$m['expire_at'] || strtotime($m['expire_at']) <= time()) {
     http_response_code(403);
-    exit("会员已到期（到期时间：" . ($m['expire_at'] ?: '未开通') . "），续费请购买新卡密重新注册，或联系管理员。\n");
+    exit("会员已到期（到期时间：" . ($m['expire_at'] ?: '未开通') . "），请登录会员中心兑换卡密续费，恢复后订阅自动可用；超过保留期账号会被自动删除。\n");
 }
 if (token_rotate_due($m)) {
     ex("UPDATE members SET token=?, token_rotated_at=? WHERE id=?", [new_token(), now(), $m['id']]);
