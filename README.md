@@ -2,7 +2,7 @@
 
 自己管直播源、发卡密卖会员用的小系统。PHP + SQLite，宝塔上传解压就能跑，不用装数据库。
 
-当前版本：v1.3.3（2026-12-27）
+当前版本：v1.3.4（2026-12-27）
 
 开发者：风语轮迹
 
@@ -75,6 +75,8 @@ type 不写默认 m3u。订阅只输出启用状态的分类和频道。会员�
 ## 在线升级
 
 打开后台会自动检测新版，有新版时侧栏「在线升级」旁会出现版本号，点进去手动确认升级，不会自动升。升级只覆盖程序文件，不动 `data/`，升级前旧程序自动备份到 `data/backups/`。
+
+升级源顺序：清单和升级包都优先走 R2（`img.sdjy.eu.org/iptv-system/`），拉不到再依次试 gh-proxy、ghproxy.net、mirror.ghproxy.com、ghfast、jsDelivr、GitHub 直连。清单地址写死在代码里，后台不显示。发布新版时三处同步：GitHub 仓库 `ldpc520/iptv-system`、R2 桶 `ldpc` 的 `iptv-system/version.json` 和 `iptv-system/iptv-manager-v<版本号>.zip`、云盘 `代码/IPTV管理系统` 文件夹。
 
 浏览器上传被防火墙拦了，就用宝塔文件管理把新版 zip 传到站点根目录或 `data/`，在升级页填文件名从本地文件升级。升级日志在 `data/upgrade.log`。
 

@@ -69,6 +69,7 @@ function up_manifest_urls(): array
     $env = up_env_manifest();
     if ($env !== null) return [$env];
     return [
+        'https://img.sdjy.eu.org/iptv-system/version.json',
         'https://gh-proxy.com/https://raw.githubusercontent.com/ldpc520/iptv-system/main/version.json',
         'https://ghproxy.net/https://raw.githubusercontent.com/ldpc520/iptv-system/main/version.json',
         'https://mirror.ghproxy.com/https://raw.githubusercontent.com/ldpc520/iptv-system/main/version.json',
@@ -149,6 +150,7 @@ function up_remote_upgrade(): array
     } else {
         $sources = array_values(array_unique(array_filter([
             $manifestUrl,
+            'https://img.sdjy.eu.org/iptv-system/iptv-manager-v' . $latest . '.zip',
             'https://gh-proxy.com/https://github.com/ldpc520/iptv-system/archive/refs/heads/main.zip',
             'https://ghproxy.net/https://github.com/ldpc520/iptv-system/archive/refs/heads/main.zip',
             'https://mirror.ghproxy.com/https://github.com/ldpc520/iptv-system/archive/refs/heads/main.zip',
