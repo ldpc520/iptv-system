@@ -1,5 +1,5 @@
 {
-  "version": "1.3.17",
-  "url": "https://img.sdjy.eu.org/iptv-system/iptv-manager-v1.3.17.zip",
-  "notes": "备份本地兜底：先打包留本地副本再传远程，远程配置不完整或上传失败时本地备份照样成功"
+  "version": "1.3.18",
+  "url": "https://img.sdjy.eu.org/Online-Update/iptv-system/iptv-manager-v1.3.18.zip",
+  "notes": "在线升级文件迁移到 R2 的 Online-Update 文件夹统一存放"
 }
