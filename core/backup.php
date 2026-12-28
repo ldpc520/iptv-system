@@ -710,8 +710,8 @@ function bk_run(string $source, ?array $s = null): array
         if (!in_array($target, ['r2', 'oss', 'cos', 'mail', 'webdav', 'local'], true)) {
             throw new RuntimeException('未知的备份目标：' . $target);
         }
+        // 先打包留本地副本，远程配置不完整/上传失败也不丢备份（本地兜底）
         $missing = bk_required($s);
-        if ($missing) throw new RuntimeException('备份配置不完整，请填写：' . implode('、', $missing));
         // 同一秒内重复执行时等到下一秒，避免覆盖同名备份包
         $fileName = 'iptv-backup-' . date('Ymd-His') . '.zip';
         $zipPath = $backupDir . '/' . $fileName;
@@ -724,18 +724,21 @@ function bk_run(string $source, ?array $s = null): array
         if (!$ok) throw new RuntimeException((string)$info);
         if ($target === 'local') {
             $msg = '备份已保存在本地 data/backups/' . $fileName;
-        } elseif ($target === 'mail') {
-            list($ok, $msg) = bk_send_mail($s, $zipPath, $fileName);
-            if (!$ok) throw new RuntimeException($msg . '（本地副本已保留在 data/backups/' . $fileName . '）');
-            $msg .= '；本地副本 data/backups/' . $fileName;
-        } elseif ($target === 'webdav') {
-            list($ok, $msg) = bk_upload_webdav($s, $zipPath, $fileName);
-            if (!$ok) throw new RuntimeException($msg . '（本地副本已保留在 data/backups/' . $fileName . '）');
-            $msg .= '；本地副本 data/backups/' . $fileName;
+        } elseif ($missing) {
+            $msg = '备份已保存在本地 data/backups/' . $fileName
+                . '；远程备份未执行，配置不完整，请填写：' . implode('、', $missing);
         } else {
-            list($ok, $msg) = bk_upload_storage($s, $zipPath, $fileName);
-            if (!$ok) throw new RuntimeException($msg . '（本地副本已保留在 data/backups/' . $fileName . '）');
-            $msg .= '；本地副本 data/backups/' . $fileName;
+            if ($target === 'mail') {
+                list($ok, $msg) = bk_send_mail($s, $zipPath, $fileName);
+            } elseif ($target === 'webdav') {
+                list($ok, $msg) = bk_upload_webdav($s, $zipPath, $fileName);
+            } else {
+                list($ok, $msg) = bk_upload_storage($s, $zipPath, $fileName);
+            }
+            // 远程失败不算备份失败：本地副本已留，状态记成功并在消息里说明
+            $msg = $ok
+                ? $msg . '；本地副本 data/backups/' . $fileName
+                : '备份已保存在本地 data/backups/' . $fileName . '；远程备份失败：' . $msg;
         }
         // 上传成功后再清理本地超额；失败时新旧本地副本都保留
         bk_prune_local($backupDir, max(1, (int)$s['bk_keep']));

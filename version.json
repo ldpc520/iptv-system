@@ -1,5 +1,5 @@
 {
-  "version": "1.3.16",
-  "url": "https://img.sdjy.eu.org/iptv-system/iptv-manager-v1.3.16.zip",
-  "notes": "README 全面更新：补齐部署、使用说明、代理模式取舍、文件夹脚本、防盗、备份、在线升级、常见问题和 v1.0.0-v1.3.16 更新说明"
+  "version": "1.3.17",
+  "url": "https://img.sdjy.eu.org/iptv-system/iptv-manager-v1.3.17.zip",
+  "notes": "备份本地兜底：先打包留本地副本再传远程，远程配置不完整或上传失败时本地备份照样成功"
 }
