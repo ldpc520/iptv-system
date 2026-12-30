@@ -522,7 +522,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'card_void':
                 ex("UPDATE cards SET status=2 WHERE id=? AND status=0", [(int)$_POST['id']]); flash('卡密已作废'); break;
             case 'sync_save':
-                bk_apply_form(true);
+                // 只存同步开关/路径，不动备份配置（否则会把备份目标重置回 R2）
+                set_setting('sync_enabled', isset($_POST['sync_enabled']) ? '1' : '0');
+                $sp = trim((string)($_POST['sync_path'] ?? ''), '/');
+                if ($sp !== '') set_setting('sync_path', $sp);
                 flash('同步设置已保存');
                 $back = 'index.php?r=admin&page=backup'; break;
             case 'sync_now':

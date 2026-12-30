@@ -1,5 +1,5 @@
 {
-  "version": "1.3.22",
-  "url": "https://img.sdjy.eu.org/Online-Update/iptv-system/iptv-manager-v1.3.22.zip",
-  "notes": "频道列表自动同步到对象存储（R2/OSS/COS）"
+  "version": "1.3.23",
+  "url": "https://img.sdjy.eu.org/Online-Update/iptv-system/iptv-manager-v1.3.23.zip",
+  "notes": "修复同步设置重置备份目标"
 }
