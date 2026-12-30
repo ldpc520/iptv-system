@@ -521,6 +521,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $back = 'index.php?r=admin&page=cards&batch=' . $batch . '#list'; break;
             case 'card_void':
                 ex("UPDATE cards SET status=2 WHERE id=? AND status=0", [(int)$_POST['id']]); flash('卡密已作废'); break;
+            case 'sync_save':
+                bk_apply_form(true);
+                flash('同步设置已保存');
+                $back = 'index.php?r=admin&page=backup'; break;
+            case 'sync_now':
+                $r2 = sync_playlist_to_storage();
+                flash($r2['msg'], $r2['ok'] ? 'ok' : 'err');
+                $back = 'index.php?r=admin&page=backup'; break;
             case 'bk_save':
             case 'bk_test':
             case 'bk_now':
@@ -600,6 +608,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 up_log('失败：收到无法识别的操作（a=' . ($a !== '' ? $a : '空') . '），未执行任何动作');
                 flash('操作没有执行：提交的动作无法识别（a=' . ($a !== '' ? $a : '空') . '）。请刷新页面重试；若是升级按钮反复如此，请改用「上传升级包」升级一次到新版修复', 'err');
                 break;
+        }
+        if (in_array($a, ['cat_save','cat_batch_mode','cat_toggle','cat_move','cat_delete','ch_save','ch_toggle','ch_delete','ch_batch_delete','import'], true)
+            && setting('sync_enabled', '0') === '1') {
+            sync_playlist_to_storage();
         }
         redirect($back);
     }

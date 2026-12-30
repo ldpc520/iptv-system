@@ -19,6 +19,7 @@ function bk_defaults(): array
         'bk_cos_bucket' => '', 'bk_cos_prefix' => 'iptv-backup',
         'bk_mail_host' => '', 'bk_mail_port' => '465', 'bk_mail_encrypt' => 'ssl',
         'bk_mail_user' => '', 'bk_mail_pass' => '', 'bk_mail_from' => '', 'bk_mail_to' => '',
+        'sync_enabled' => '0', 'sync_path' => 'iptv/playlist', 'sync_last' => '', 'sync_msg' => '',
         'bk_dav_url' => '', 'bk_dav_user' => '', 'bk_dav_pass' => '', 'bk_dav_dir' => 'iptv-backup',
     ];
 }
@@ -32,7 +33,7 @@ function bk_secret_keys(): array
 function bk_settings(): array
 {
     $s = bk_defaults();
-    foreach (q("SELECT k, v FROM settings WHERE substr(k, 1, 3) = 'bk_'") as $r) {
+    foreach (q("SELECT k, v FROM settings WHERE substr(k, 1, 3) = 'bk_' OR substr(k, 1, 5) = 'sync_'") as $r) {
         $s[(string)$r['k']] = (string)$r['v'];
     }
     return $s;
@@ -76,6 +77,7 @@ function bk_apply_form(bool $persist): array
 {
     $s = bk_settings();
     $s['bk_enabled'] = isset($_POST['bk_enabled']) ? '1' : '0';
+    if (isset($_POST['sync_form'])) { $s['sync_enabled'] = isset($_POST['sync_enabled']) ? '1' : '0'; $sp = trim(bk_post_str('sync_path'), '/'); if ($sp !== '') $s['sync_path'] = $sp; }
     $interval = (int)bk_post_str('bk_interval_days');
     $s['bk_interval_days'] = (string)(in_array($interval, [1, 3, 7, 30], true) ? $interval : 1);
     $s['bk_keep'] = (string)max(1, min(100, (int)(bk_post_str('bk_keep') ?: 7)));
@@ -1050,4 +1052,40 @@ function bk_restore_from_zip(string $zipPath): array
         flock($lockFp, LOCK_UN);
         fclose($lockFp);
     }
+}
+
+
+/* ---------------- 频道列表同步到对象存储 ---------------- */
+// 复用备份的对象存储配置（R2/OSS/COS），把 txt+m3u 频道列表同步上去，
+// 频道/分类/导入变更后自动触发，也可手动同步。文件固定名覆盖，播放器订阅对象存储直链即可。
+function sync_playlist_to_storage(): array
+{
+    $s = bk_settings();
+    if (($s['sync_enabled'] ?? '0') !== '1') return ['ok' => false, 'msg' => '未启用'];
+    $target = $s['bk_target'];
+    if (!in_array($target, ['r2', 'oss', 'cos'], true)) {
+        return ['ok' => false, 'msg' => '同步目标需为对象存储（R2/OSS/COS），当前备份目标是 ' . bk_target_label($target)];
+    }
+    $missing = bk_required($s);
+    if ($missing) return ['ok' => false, 'msg' => '对象存储配置缺：' . implode('、', $missing)];
+    $path = trim((string)($s['sync_path'] ?? 'iptv/playlist'), '/');
+    if ($path === '') $path = 'iptv/playlist';
+    $files = [
+        $path . '.txt' => build_playlist('txt', true, '', '', null, 'all'),
+        $path . '.m3u' => build_playlist('m3u', true, '', '', null, 'all'),
+    ];
+    foreach ($files as $key => $body) {
+        $r = $target === 'r2' ? bk_r2_request($s, 'PUT', $key, $body)
+            : ($target === 'oss' ? bk_oss_request($s, 'PUT', $key, $body)
+            : bk_cos_request($s, 'PUT', $key, $body));
+        if (empty($r['ok'])) {
+            $msg = '同步失败：' . bk_err_text($r, $key);
+            set_setting('sync_msg', $msg);
+            return ['ok' => false, 'msg' => $msg];
+        }
+    }
+    $msg = '已同步 ' . date('Y-m-d H:i:s') . ' 到 ' . bk_target_label($target) . '：' . $path . '.txt / .m3u';
+    set_setting('sync_last', (string)time());
+    set_setting('sync_msg', $msg);
+    return ['ok' => true, 'msg' => $msg];
 }

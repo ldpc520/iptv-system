@@ -455,6 +455,14 @@ if ($page === 'backup') {
         $plain = function (string $key, string $label, string $ph = '') use ($bk) {
             return '<label>' . h($label) . '<input name="' . $key . '" value="' . h($bk[$key] ?? '') . '" placeholder="' . h($ph) . '" autocomplete="off"></label>';
         };
+        echo '<section class="card rise"><h2>频道列表同步到对象存储</h2>';
+        echo '<p class="muted">复用下方备份的对象存储配置（R2/OSS/COS），把频道列表 txt+m3u 同步上去，频道/分类/导入变更后自动同步，固定文件名覆盖。播放器可直接订阅对象存储直链。</p>';
+        if (($bk['sync_msg'] ?? '') !== '') echo '<p class="muted">' . h($bk['sync_msg']) . '</p>';
+        echo '<form method="post" class="form">' . csrf_field() . '<input type="hidden" name="a" value="sync_save"><input type="hidden" name="sync_form" value="1">';
+        echo '<label class="switch-label">启用自动同步<label class="jelly"><input type="checkbox" name="sync_enabled" value="1" ' . (($bk['sync_enabled'] ?? '0') === '1' ? 'checked' : '') . '><span></span></label></label>';
+        echo '<label>同步路径（不带扩展名）<input name="sync_path" value="' . h($bk['sync_path'] ?? 'iptv/playlist') . '" placeholder="iptv/playlist"></label>';
+        echo '<div class="row"><button class="btn btn-primary morph" type="submit">保存同步设置</button></div></form>';
+        echo '<form method="post" class="inline-form">' . csrf_field() . '<input type="hidden" name="a" value="sync_now"><button class="btn" type="submit">立即同步一次</button></form></section>';
         echo '<section class="card rise"><h2>定时在线备份</h2>';
         echo '<p class="muted">状态：<strong>' . ($bk['bk_enabled'] === '1' ? '已启用' : '未启用') . '</strong>（' . h(bk_target_label($bk['bk_target'])) . '） · 上次备份：' . h($statusText)
             . ($bk['bk_enabled'] === '1' && $bkNext ? ' · 下次：' . date('Y-m-d H:i', $bkNext) : '') . '</p>';
