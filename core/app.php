@@ -1,8 +1,8 @@
 <?php
-// IPTV 管理系统 v1.3.20 核心：数据库、会话、工具函数
+// IPTV 管理系统 v1.3.21 核心：数据库、会话、工具函数
 declare(strict_types=1);
 date_default_timezone_set('Asia/Shanghai');
-define('APP_VERSION', '1.3.20');
+define('APP_VERSION', '1.3.21');
 define('APP_AUTHOR', '风语轮迹');
 define('APP_NAME', 'IPTV 管理系统');
 function db_path(): string { return dirname(__DIR__) . '/data/iptv.db'; }
@@ -23,6 +23,8 @@ function data_exposure_status(bool $force = false): string {
     $dir = rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/'), '/');
     $url = $scheme . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . $dir . '/data/iptv.db';
     $result = 'unknown';
+    // 先释放 session 锁再自测 curl：否则同浏览器其他标签页全排队转圈，单 worker 时还会自锁到超时
+    if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
     if (function_exists('curl_init')) {
         $ch = curl_init($url);
         curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 2, CURLOPT_CONNECTTIMEOUT => 1,

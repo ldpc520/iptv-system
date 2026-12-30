@@ -621,7 +621,10 @@ if ($r === 'export' && admin()) {
 // 切换标签页不调用、直接用缓存角标。渲染不阻塞在这里。
 if ($r === 'update_check' && admin()) {
     header('Content-Type: application/json; charset=utf-8');
+    // 释放 session 锁再联网查版本：查版本慢时不拖住其他标签页（PHP session 独占锁）
+    if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
     $info = up_check_update();
+    session_boot();
     up_store_update($info);
     echo json_encode(['ok' => true, 'update' => $info, 'current' => APP_VERSION]);
     exit;
