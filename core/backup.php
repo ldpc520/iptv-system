@@ -1078,7 +1078,7 @@ function sync_playlist_to_storage(): array
         $r = $target === 'r2' ? bk_r2_request($s, 'PUT', $key, $body)
             : ($target === 'oss' ? bk_oss_request($s, 'PUT', $key, $body)
             : bk_cos_request($s, 'PUT', $key, $body));
-        if (empty($r['ok'])) {
+        if (($r['code'] ?? 0) < 200 || ($r['code'] ?? 0) >= 300) {
             $msg = '同步失败：' . bk_err_text($r, $key);
             set_setting('sync_msg', $msg);
             return ['ok' => false, 'msg' => $msg];
