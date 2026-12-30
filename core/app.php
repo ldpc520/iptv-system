@@ -1,10 +1,15 @@
 <?php
-// IPTV 管理系统 v1.3.18 核心：数据库、会话、工具函数
+// IPTV 管理系统 v1.3.19 核心：数据库、会话、工具函数
 declare(strict_types=1);
 date_default_timezone_set('Asia/Shanghai');
-define('APP_VERSION', '1.3.18');
+define('APP_VERSION', '1.3.19');
 define('APP_AUTHOR', '风语轮迹');
 define('APP_NAME', 'IPTV 管理系统');
+// 页面 gzip 压缩：NAS 小带宽/弱 CPU 下明显减少传输量（下载类接口自行 header，gzhandler 自动跳过已设 Content-Encoding 的响应）
+if (PHP_SAPI !== 'cli' && !headers_sent() && stripos($_SERVER['HTTP_ACCEPT_ENCODING'] ?? '', 'gzip') !== false
+    && !in_array($_GET['r'] ?? '', ['export','backup_download','script_download','download_guard','export_cards'], true)) {
+    ob_start('ob_gzhandler');
+}
 
 function db_path(): string { return dirname(__DIR__) . '/data/iptv.db'; }
 function data_migrate(): void {
@@ -15,18 +20,18 @@ function data_migrate(): void {
 }
 // 安全自检：从公网视角试下载自己的数据库。Apache 靠 data/.htaccess 挡，
 // Nginx 必须配 location ^~ /data/ { deny all; }，没配的话整个库（token/卡密/密码哈希）会被人下走。
-// 结果只短缓存 60 秒防总览频繁自测；设置页进入和「重新检测」强制实测（$force），
+// 结果缓存 1 天防总览频繁自测拖慢页面；设置页进入和「重新检测」强制实测（$force），
 // 避免加了 Nginx deny 后警告还挂着旧结果。
 function data_exposure_status(bool $force = false): string {
     $cached = setting('data_check_result'); $at = (int)setting('data_check_at', '0');
-    if (!$force && $cached !== '' && time() - $at < 60) return $cached;
+    if (!$force && $cached !== '' && time() - $at < 86400) return $cached;
     $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
     $dir = rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/'), '/');
     $url = $scheme . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . $dir . '/data/iptv.db';
     $result = 'unknown';
     if (function_exists('curl_init')) {
         $ch = curl_init($url);
-        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 3, CURLOPT_CONNECTTIMEOUT => 2,
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 2, CURLOPT_CONNECTTIMEOUT => 1,
             CURLOPT_RANGE => '0-15', CURLOPT_SSL_VERIFYPEER => false, CURLOPT_SSL_VERIFYHOST => 0]);
         $body = curl_exec($ch);
         $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
@@ -47,6 +52,14 @@ function db(): PDO {
     $GLOBALS['__iptv_pdo'] = $pdo;
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
     $pdo->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+    // 性能：WAL 并发读、NORMAL 同步、页缓存、内存临时表、忙等待
+    $pdo->exec("PRAGMA journal_mode=WAL");
+    $pdo->exec("PRAGMA synchronous=NORMAL");
+    $pdo->exec("PRAGMA cache_size=-8000");
+    $pdo->exec("PRAGMA temp_store=MEMORY");
+    $pdo->exec("PRAGMA busy_timeout=5000");
+    // 结构版本守卫：已迁移过的库跳过全部建表/PRAGMA 检查，每请求少跑约 20 条 DDL
+    if ((int)$pdo->query("PRAGMA user_version")->fetchColumn() >= 1319) return $pdo;
     $pdo->exec("CREATE TABLE IF NOT EXISTS admins(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL, pass_hash TEXT NOT NULL, created_at TEXT NOT NULL)");
     $pdo->exec("CREATE TABLE IF NOT EXISTS members(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL, pass_hash TEXT NOT NULL, token TEXT UNIQUE NOT NULL, expire_at TEXT, status INTEGER NOT NULL DEFAULT 1, sub_count INTEGER NOT NULL DEFAULT 0, last_sub_at TEXT, last_sub_ip TEXT, created_at TEXT NOT NULL)");
     $pdo->exec("CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1)");
@@ -113,6 +126,7 @@ function db(): PDO {
         if (!$cur || (int)$cur['v'] <= 0) $pdo->exec("INSERT INTO settings(k,v) VALUES('max_ips_24h','3') ON CONFLICT(k) DO UPDATE SET v='3'");
         $pdo->exec("INSERT INTO settings(k,v) VALUES('v130_defaults','1') ON CONFLICT(k) DO UPDATE SET v='1'");
     }
+    $pdo->exec("PRAGMA user_version=1319");
     return $pdo;
 }
 function q(string $sql, array $p = []): array { $s = db()->prepare($sql); $s->execute($p); return $s->fetchAll(); }
@@ -531,7 +545,7 @@ function login_fail(string $user): void {
 }
 function login_ok(string $user): void { ex("DELETE FROM login_attempts WHERE ip=? AND username=?", [client_ip(), $user]); }
 
-function admin(): ?array { session_boot(); $id = $_SESSION['admin_id'] ?? 0; return $id ? q1("SELECT * FROM admins WHERE id=?", [$id]) : null; }
+function admin(): ?array { session_boot(); $id = $_SESSION['admin_id'] ?? 0; if (!$id) return null; if (($_SESSION['__admin_cache']['id'] ?? 0) == $id) return $_SESSION['__admin_cache']; $a = q1("SELECT * FROM admins WHERE id=?", [$id]); if ($a) $_SESSION['__admin_cache'] = $a; return $a; }
 function member(): ?array { session_boot(); $id = $_SESSION['member_id'] ?? 0; return $id ? q1("SELECT * FROM members WHERE id=?", [$id]) : null; }
 function new_token(): string { return bin2hex(random_bytes(16)); } // 32 位十六进制
 function member_valid(array $m): bool { return (int)$m['status'] === 1 && $m['expire_at'] && strtotime($m['expire_at']) > time(); }

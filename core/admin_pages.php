@@ -396,7 +396,7 @@ if ($page === 'settings') {
     } else {
         echo '<p class="muted">还没有上传脚本。把 itouchtv.php 这类原始脚本上传上来，清单会立即显示在这里。</p>';
     }
-    $dataStatus = data_exposure_status(true);
+    $dataStatus = data_exposure_status(); // 用缓存，点「重新检测」才实测，避免每次进设置页卡几秒
     echo '<form method="post" class="inline-form">' . csrf_field()
         . '<input type="hidden" name="a" value="data_recheck">'
         . '<button class="btn btn-sm" type="submit">重新检测 data/ 直访</button></form>';
