@@ -1,16 +1,10 @@
 <?php
-// IPTV 管理系统 v1.3.19 核心：数据库、会话、工具函数
+// IPTV 管理系统 v1.3.20 核心：数据库、会话、工具函数
 declare(strict_types=1);
 date_default_timezone_set('Asia/Shanghai');
-define('APP_VERSION', '1.3.19');
+define('APP_VERSION', '1.3.20');
 define('APP_AUTHOR', '风语轮迹');
 define('APP_NAME', 'IPTV 管理系统');
-// 页面 gzip 压缩：NAS 小带宽/弱 CPU 下明显减少传输量（下载类接口自行 header，gzhandler 自动跳过已设 Content-Encoding 的响应）
-if (PHP_SAPI !== 'cli' && !headers_sent() && stripos($_SERVER['HTTP_ACCEPT_ENCODING'] ?? '', 'gzip') !== false
-    && !in_array($_GET['r'] ?? '', ['export','backup_download','script_download','download_guard','export_cards'], true)) {
-    ob_start('ob_gzhandler');
-}
-
 function db_path(): string { return dirname(__DIR__) . '/data/iptv.db'; }
 function data_migrate(): void {
     $dir = dirname(__DIR__) . '/data';
