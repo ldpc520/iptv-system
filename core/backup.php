@@ -1060,6 +1060,24 @@ function bk_restore_from_zip(string $zipPath): array
 // 频道/分类/导入变更后自动触发，也可手动同步。文件固定名覆盖，播放器订阅对象存储直链即可。
 function sync_playlist_to_storage(): array
 {
+    // 文件锁串行化：快速连续改频道会触发多次后台同步，排队依次执行，
+    // 每次都在拿到锁后才生成列表，保证最后一次同步的是最新数据，
+    // 不会出现旧列表后完成、覆盖新列表。
+    $dir = bk_data_dir();
+    if (!is_dir($dir)) @mkdir($dir, 0775, true);
+    $fp = @fopen($dir . '/sync.lock', 'c');
+    if ($fp === false) return sync_playlist_to_storage_locked();
+    try {
+        flock($fp, LOCK_EX);
+        return sync_playlist_to_storage_locked();
+    } finally {
+        flock($fp, LOCK_UN);
+        fclose($fp);
+    }
+}
+
+function sync_playlist_to_storage_locked(): array
+{
     $s = bk_settings();
     if (($s['sync_enabled'] ?? '0') !== '1') return ['ok' => false, 'msg' => '未启用'];
     $target = $s['bk_target'];

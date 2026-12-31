@@ -243,13 +243,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $id = (int)($_POST['id'] ?? 0); $name = clean_field($_POST['name'] ?? '', 60);
                 $sort = (int)($_POST['sort'] ?? 0); $en = isset($_POST['enabled']) ? 1 : 0;
                 if ($name === '') { flash('分类名不能为空', 'err'); $back = 'index.php?r=admin&page=categories#add'; break; }
-                $pm = in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? $_POST['protect_mode'] : 'follow';
+                $pm = in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? ($_POST['protect_mode'] ?? 'follow') : 'follow';
                 if ($id) ex("UPDATE categories SET name=?,sort=?,enabled=?,protect_mode=? WHERE id=?", [$name, $sort, $en, $pm, $id]);
                 else { ex("INSERT INTO categories(name,sort,enabled,protect_mode) VALUES(?,?,?,?)", [$name, $sort, $en, $pm]); $id = (int)db()->lastInsertId(); }
                 flash('分类已保存'); $back = 'index.php?r=admin&page=categories&hl=' . $id . '#list'; break;
             case 'cat_batch_mode':
                 $ids = array_filter(array_map('intval', $_POST['ids'] ?? []));
-                $pm = in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? $_POST['protect_mode'] : 'follow';
+                $pm = in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? ($_POST['protect_mode'] ?? 'follow') : 'follow';
                 if (!$ids) { flash('先勾选要批量设置的分类', 'err'); break; }
                 ex("UPDATE categories SET protect_mode=? WHERE id IN (" . implode(',', $ids) . ")", [$pm]);
                 flash('已把 ' . count($ids) . ' 个分类设为「' . protect_mode_label($pm) . '」，类内跟随的频道立即生效');
@@ -310,7 +310,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $url = normalize_line_url(clean_field($_POST['url'] ?? '', 2000));
                     if ($url === '' || !valid_stream_url($url)) { flash('至少填一条线路播放地址（http://、https://、rtmp:// 等开头）', 'err'); $back = 'index.php?r=admin&page=channels#add'; break; }
                     $linesIn[] = ['id' => 0, 'url' => $url, 'operator' => '全网通', 'province' => '全国',
-                        'protect_mode' => in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? $_POST['protect_mode'] : 'follow',
+                        'protect_mode' => in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? ($_POST['protect_mode'] ?? 'follow') : 'follow',
                         'ua' => clean_field($_POST['ua'] ?? '', 300), 'referer' => clean_field($_POST['referer'] ?? '', 1000),
                         'sort' => 0, 'enabled' => 1, 'script_sign' => 0];
                 }
@@ -364,7 +364,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 // 整批打标：导入一整份广东联通单播表时选联通+广东，线路自动带标签
                 $impOp = clean_operator($_POST['operator'] ?? '全网通');
                 $impPr = clean_province($_POST['province'] ?? '全国');
-                $impMode = in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? $_POST['protect_mode'] : 'follow';
+                $impMode = in_array($_POST['protect_mode'] ?? 'follow', ['follow', 'proxy', 'redirect', 'direct'], true) ? ($_POST['protect_mode'] ?? 'follow') : 'follow';
                 $impScriptSign = isset($_POST['script_sign']) ? 1 : 0; // 整批脚本签名（外部触电类脚本表导入时打开）
                 $newCh = 0; $merged = 0; $dup = 0;
                 db()->beginTransaction();
@@ -529,6 +529,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 flash('同步设置已保存');
                 $back = 'index.php?r=admin&page=backup'; break;
             case 'sync_now':
+                // 联网上传前释放 session 锁：对象存储慢时不堵其他标签页，
+                // flash() 会按需重开 session 写提示，登录态已落盘不丢
+                if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
                 $r2 = sync_playlist_to_storage();
                 flash($r2['msg'], $r2['ok'] ? 'ok' : 'err');
                 $back = 'index.php?r=admin&page=backup'; break;
@@ -614,7 +617,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         if (in_array($a, ['cat_save','cat_batch_mode','cat_toggle','cat_move','cat_delete','ch_save','ch_toggle','ch_delete','ch_batch_delete','import'], true)
             && setting('sync_enabled', '0') === '1') {
-            sync_playlist_to_storage();
+            // 自动同步挪到响应后后台执行：保存频道不被对象存储上传拖住，
+            // 也不持 session 锁堵其他标签页（与伪定时备份 bk_maybe_run 同款）。
+            // 同步结果写 sync_msg，在「数据备份」页可见。
+            // 非 FPM 环境没有 fastcgi_finish_request，靠 Content-Length: 0
+            // 让浏览器拿到跳转就走，不等后台同步结束才关连接
+            if (!headers_sent()) { header('Connection: close'); header('Content-Length: 0'); }
+            register_shutdown_function(function () {
+                try {
+                    if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
+                    if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
+                    ignore_user_abort(true);
+                    sync_playlist_to_storage();
+                } catch (Throwable $ex) {
+                    bk_log('[sync] 异常 ' . $ex->getMessage());
+                }
+            });
         }
         redirect($back);
     }
